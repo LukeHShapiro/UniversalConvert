@@ -1,0 +1,59 @@
+# Builds the UniversalConvert installer.
+#
+#   powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+#
+# Steps: draw the icon, collect third-party licences, freeze the app with
+# PyInstaller (one folder), then wrap that folder with Inno Setup.
+# Intermediate files go to -Work (kept outside OneDrive); the finished
+# installer goes to <project>\dist.
+param(
+    [string]$Python = "L:\_scratch\greylayers\venv\Scripts\python.exe",
+    [string]$Work = "L:\_scratch\greylayers\package",
+    [string]$Iscc = "",
+    [switch]$SkipInstaller,
+    [switch]$SkipFreeze
+)
+$ErrorActionPreference = "Stop"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$proj = Split-Path -Parent $here
+
+$init = Get-Content (Join-Path $proj "src\universalconvert\__init__.py") -Raw
+if ($init -notmatch '__version__\s*=\s*"([^"]+)"') { throw "cannot find __version__" }
+$version = $Matches[1]
+Write-Host "UniversalConvert $version"
+
+& $Python (Join-Path $here "make_icon.py") (Join-Path $here "app.ico")
+if ($LASTEXITCODE -ne 0) { throw "icon step failed" }
+& $Python (Join-Path $here "make_notices.py") (Join-Path $here "THIRD-PARTY-NOTICES.txt")
+if ($LASTEXITCODE -ne 0) { throw "notices step failed" }
+
+if (-not $SkipFreeze) {
+# PyInstaller reports progress on stderr, which Windows PowerShell treats as an
+# error when captured, so run it as a separate process with its output in a log.
+New-Item -ItemType Directory -Force $Work | Out-Null
+$log = Join-Path $Work "pyinstaller.log"
+$spec = Join-Path $here "universalconvert.spec"
+$pyiArgs = "-m PyInstaller `"$spec`" --noconfirm --log-level WARN --distpath `"$(Join-Path $Work 'dist')`" --workpath `"$(Join-Path $Work 'build')`""
+$run = Start-Process -FilePath $Python -ArgumentList $pyiArgs -Wait -NoNewWindow -PassThru `
+    -RedirectStandardOutput (Join-Path $Work "pyinstaller.out.log") -RedirectStandardError $log
+if ($run.ExitCode -ne 0) { throw "PyInstaller failed; see $log" }
+}
+$frozen = Join-Path $Work "dist\UniversalConvert"
+Write-Host "frozen app: $frozen"
+
+if ($SkipInstaller) { return }
+
+if (-not $Iscc) {
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+        "C:\Program Files\Inno Setup 6\ISCC.exe"
+    )
+    $Iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+if (-not $Iscc) { throw "Inno Setup (ISCC.exe) was not found; install it or pass -Iscc" }
+
+$out = Join-Path $proj "dist"
+& $Iscc "/Q" "/DSourceDir=$frozen" "/DOutputDir=$out" "/DAppVersion=$version" (Join-Path $here "installer.iss")
+if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+Write-Host "installer: $(Join-Path $out "UniversalConvert-Setup-$version.exe")"

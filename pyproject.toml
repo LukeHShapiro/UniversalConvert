@@ -15,6 +15,7 @@ dependencies = [
     "pypdfium2",
     "pi-heif",
     "resvg-py",
+    "pywebview",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +26,9 @@ dev = [
 [project.scripts]
 universalconvert = "universalconvert.cli:main"
 uconvert = "universalconvert.cli:main"
+
+[project.gui-scripts]
+universalconvert-app = "universalconvert.app.shell:main"
 
 [build-system]
 requires = ["hatchling"]

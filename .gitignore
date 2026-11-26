@@ -6,3 +6,5 @@ __pycache__/
 build/
 dist/
 out/
+packaging/THIRD-PARTY-NOTICES.txt
+packaging/app.png

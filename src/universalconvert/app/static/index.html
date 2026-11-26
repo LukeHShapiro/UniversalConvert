@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="uc-token" content="{{TOKEN}}">
+<title>UniversalConvert</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <h1>UniversalConvert</h1>
+    <button type="button" id="settings-btn" class="btn quiet">Settings</button>
+  </header>
+
+  <main class="main" id="main">
+    <section id="drop" class="drop empty" aria-label="Add files">
+      <div class="drop-text">
+        <p class="drop-title" id="drop-title">Drop files or folders here</p>
+        <p class="drop-sub" id="drop-sub">Pictures, PDFs, SVG drawings and DXF drawings.</p>
+      </div>
+      <div class="drop-actions">
+        <div id="native-add" class="add-row" hidden>
+          <button type="button" id="add-files" class="btn">Add files</button>
+          <button type="button" id="add-folder" class="btn">Add folder</button>
+        </div>
+        <form id="path-form" class="add-row path-form" hidden>
+          <label for="path-input" class="sr-only">Paste a file or folder path</label>
+          <input type="text" id="path-input" class="path-input" placeholder="Paste a file or folder path" autocomplete="off" spellcheck="false">
+          <button type="submit" class="btn">Add</button>
+        </form>
+        <label class="check small"><input type="checkbox" id="recursive"> <span>Include folders inside folders</span></label>
+      </div>
+    </section>
+
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+
+    <ul id="list" class="list" aria-label="Files to convert"></ul>
+  </main>
+
+  <footer class="bottombar" id="bottombar">
+    <div id="progress" class="progress" hidden>
+      <div class="progress-line">
+        <span id="progress-text" role="status" aria-live="polite"></span>
+        <span class="progress-buttons">
+          <button type="button" id="cancel-btn" class="btn" hidden>Cancel</button>
+          <button type="button" id="open-btn" class="btn" hidden>Open folder</button>
+        </span>
+      </div>
+      <progress id="progress-bar" max="1" value="0" aria-label="Conversion progress"></progress>
+    </div>
+    <div class="controls">
+      <div class="field">
+        <label for="all-target">Convert all to</label>
+        <select id="all-target" disabled><option value="">Choose a type</option></select>
+      </div>
+      <div class="field">
+        <label for="save-to">Save to</label>
+        <select id="save-to">
+          <option value="same">Same folder as each file</option>
+          <option value="custom">Another folder</option>
+        </select>
+        <button type="button" id="choose-folder" class="btn" hidden>Choose</button>
+        <input type="text" id="folder-input" class="path-input narrow" placeholder="Folder path" aria-label="Folder to save into" hidden spellcheck="false" autocomplete="off">
+        <span id="folder-label" class="folder-label" hidden></span>
+      </div>
+      <div class="spacer"></div>
+      <button type="button" id="options-btn" class="btn">Options</button>
+      <button type="button" id="convert-btn" class="btn primary" disabled>Convert</button>
+    </div>
+  </footer>
+</div>
+
+<!-- Settings -->
+<dialog id="settings-dlg" class="dlg small-dlg" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Settings</h2>
+    <fieldset class="group">
+      <legend>Units for sizes</legend>
+      <label class="check"><input type="radio" name="units" value="in"> <span>Inches</span></label>
+      <label class="check"><input type="radio" name="units" value="mm"> <span>Millimetres</span></label>
+    </fieldset>
+    <div class="dlg-foot"><button class="btn">Close</button></div>
+  </form>
+</dialog>
+
+<!-- Options -->
+<dialog id="options-dlg" class="dlg small-dlg" aria-labelledby="options-title">
+  <form method="dialog">
+    <h2 id="options-title">Options</h2>
+    <div class="form-grid">
+      <label for="o-quality">Quality for JPEG, WebP and AVIF</label>
+      <div class="inline"><input type="range" id="o-quality" min="1" max="100" value="90"> <output id="o-quality-out" for="o-quality">90</output></div>
+
+      <span></span>
+      <label class="check"><input type="checkbox" id="o-lossless"> <span>Lossless for WebP and AVIF</span></label>
+
+      <label for="o-dpi">Resolution for PDF, SVG and DXF files</label>
+      <div class="inline"><input type="number" id="o-dpi" min="1" max="2400" step="1" value="300"> <span class="hint">dots per inch</span></div>
+
+      <span id="o-pages-label">Files with more than one page</span>
+      <div role="radiogroup" aria-labelledby="o-pages-label" class="stack">
+        <label class="check"><input type="radio" name="o-frames" value="all" checked> <span>Convert every page or picture</span></label>
+        <label class="check"><input type="radio" name="o-frames" value="first"> <span>Convert the first one only</span></label>
+      </div>
+
+      <span id="o-resize-label">Make pictures smaller than</span>
+      <div class="inline" role="group" aria-labelledby="o-resize-label">
+        <input type="number" id="o-maxw" min="1" step="1" placeholder="Width" aria-label="Maximum width in pixels"> <span class="hint">by</span>
+        <input type="number" id="o-maxh" min="1" step="1" placeholder="Height" aria-label="Maximum height in pixels"> <span class="hint">pixels. Leave empty to keep the size.</span>
+      </div>
+
+      <span></span>
+      <label class="check"><input type="checkbox" id="o-grey"> <span>Greyscale</span></label>
+
+      <span id="o-exists-label">When a file already exists</span>
+      <div role="radiogroup" aria-labelledby="o-exists-label" class="stack">
+        <label class="check"><input type="radio" name="o-overwrite" value="rename" checked> <span>Keep both</span></label>
+        <label class="check"><input type="radio" name="o-overwrite" value="overwrite"> <span>Replace it</span></label>
+        <label class="check"><input type="radio" name="o-overwrite" value="skip"> <span>Skip it</span></label>
+      </div>
+
+      <label for="o-dxf">Units for DXF files that do not say</label>
+      <select id="o-dxf">
+        <option value="mm">Millimetres</option>
+        <option value="cm">Centimetres</option>
+        <option value="m">Metres</option>
+        <option value="in">Inches</option>
+        <option value="ft">Feet</option>
+      </select>
+    </div>
+    <div class="dlg-foot"><button class="btn">Close</button></div>
+  </form>
+</dialog>
+
+<!-- Engraving options -->
+<dialog id="engrave-dlg" class="dlg wide-dlg" aria-labelledby="engrave-title">
+  <div class="eng">
+    <div class="eng-head">
+      <h2 id="engrave-title">Engraving options</h2>
+      <span id="engrave-file" class="eng-file"></span>
+    </div>
+
+    <div class="eng-body">
+      <div class="eng-settings" id="eng-settings">
+        <fieldset class="group">
+          <legend>Style</legend>
+          <label class="check"><input type="radio" name="e-mode" value="tone"> <span>Tone layers</span></label>
+          <label class="check"><input type="radio" name="e-mode" value="hatch"> <span>Hatch lines</span></label>
+          <label class="check"><input type="radio" name="e-mode" value="outline"> <span>Outline</span></label>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Size</legend>
+          <div class="row2">
+            <label for="e-width">Width</label>
+            <div class="inline"><input type="number" id="e-width" min="0.01" step="any"> <span class="unit-label"></span></div>
+            <label for="e-height">Height</label>
+            <div class="inline"><input type="number" id="e-height" min="0.01" step="any"> <span class="unit-label"></span></div>
+          </div>
+          <p class="hint">The picture keeps its proportions.</p>
+        </fieldset>
+
+        <fieldset class="group" id="grp-bands">
+          <legend>Greys</legend>
+          <div class="slider-row">
+            <label for="e-levels">Number of greys</label>
+            <input type="range" id="e-levels" min="2" max="16" step="1">
+            <output for="e-levels" id="e-levels-out"></output>
+          </div>
+          <label class="check"><input type="checkbox" id="e-balanced"> <span>Balance greys to this picture</span></label>
+          <label class="check"><input type="checkbox" id="e-stack"> <span>Stack darker layers over lighter</span></label>
+        </fieldset>
+
+        <fieldset class="group" id="grp-outline">
+          <legend>Outline</legend>
+          <label class="check"><input type="checkbox" id="e-centre"> <span>Trace the centre of each line</span></label>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Picture</legend>
+          <div class="slider-row">
+            <label for="e-detail">Detail</label>
+            <input type="range" id="e-detail" min="0" max="100" step="1">
+            <output for="e-detail" id="e-detail-out"></output>
+          </div>
+          <div class="slider-row">
+            <label for="e-bright">Brightness</label>
+            <input type="range" id="e-bright" min="-100" max="100" step="1">
+            <output for="e-bright" id="e-bright-out"></output>
+          </div>
+          <div class="slider-row">
+            <label for="e-contrast">Contrast</label>
+            <input type="range" id="e-contrast" min="-100" max="100" step="1">
+            <output for="e-contrast" id="e-contrast-out"></output>
+          </div>
+          <label class="check"><input type="checkbox" id="e-invert"> <span>Invert for materials that engrave light</span></label>
+        </fieldset>
+
+        <fieldset class="group" id="grp-hatch">
+          <legend>Hatch lines</legend>
+          <div class="row2">
+            <label for="e-sp-dark" id="e-sp-dark-label">Spacing in darkest areas</label>
+            <div class="inline"><input type="number" id="e-sp-dark" min="0.01" step="any"> <span class="sp-unit"></span></div>
+            <label for="e-sp-light" id="e-sp-light-label">Spacing in lightest areas</label>
+            <div class="inline"><input type="number" id="e-sp-light" min="0.01" step="any"> <span class="sp-unit"></span></div>
+            <label for="e-angle">Angle</label>
+            <div class="inline"><input type="number" id="e-angle" step="1"> <span class="hint">degrees</span></div>
+            <label for="e-cross">Crosshatch the darkest</label>
+            <div class="inline"><input type="number" id="e-cross" min="0" step="1"> <span class="hint">layers</span></div>
+          </div>
+        </fieldset>
+
+        <fieldset class="group">
+          <legend>Files to make</legend>
+          <label class="check"><input type="checkbox" id="e-fmt-svg"> <span>SVG</span></label>
+          <label class="check"><input type="checkbox" id="e-fmt-dxf"> <span>DXF</span></label>
+          <label class="check"><input type="checkbox" id="e-fmt-pdf"> <span>PDF</span></label>
+          <label class="check"><input type="checkbox" id="e-split"> <span>One file per layer</span></label>
+          <label class="check"><input type="checkbox" id="e-preview-png"> <span>Preview picture</span></label>
+        </fieldset>
+      </div>
+
+      <div class="eng-preview">
+        <div class="eng-toolbar">
+          <button type="button" id="e-toggle" class="btn" aria-pressed="false">Show original</button>
+          <fieldset class="seg" id="e-look">
+            <legend class="sr-only">Look of the preview</legend>
+            <label><input type="radio" name="e-look" value="result" checked> <span>Engraved look</span></label>
+            <label><input type="radio" name="e-look" value="colors"> <span>Layer colours</span></label>
+          </fieldset>
+          <span id="e-status" class="e-status" role="status" aria-live="polite"></span>
+        </div>
+        <div class="eng-stage" id="e-stage">
+          <img id="e-img" alt="Preview of the engraving" hidden>
+          <p id="e-empty" class="muted">Preparing the preview</p>
+        </div>
+        <p id="e-error" class="error-text" role="alert"></p>
+        <p id="e-size" class="hint center"></p>
+      </div>
+
+      <div class="eng-layers">
+        <h3>Layers</h3>
+        <p id="e-layers-note" class="hint"></p>
+        <ol id="e-layers" class="layer-list"></ol>
+      </div>
+    </div>
+
+    <div class="eng-foot">
+      <button type="button" id="e-all" class="btn">Use for all pictures</button>
+      <span class="spacer"></span>
+      <button type="button" id="e-done" class="btn primary">Done</button>
+    </div>
+  </div>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

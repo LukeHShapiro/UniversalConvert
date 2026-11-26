@@ -3,8 +3,29 @@
 A file conversion tool for images, documents and vector drawings. It can also
 turn photos and line art into layered vector files for laser engraving.
 
-Status: the conversion engine and the batch command work. The desktop window
-and the installer are not built yet.
+Status: the conversion engine, the batch command, the desktop window and the
+Windows installer all work on the PC they were built on.
+
+## The desktop app
+
+Drop files or folders on the window (or use Add files / Add folder), pick what
+each should become, and press Convert. Choosing a "Laser" output opens the
+engraving options with a live preview. Sizes are shown in inches; Settings
+switches to millimetres.
+
+## Building the installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+This freezes the app with PyInstaller and wraps it with Inno Setup 6 (which
+must be installed). The result is `dist\UniversalConvert-Setup-<version>.exe`.
+It installs for the current user without an administrator prompt, and adds a
+desktop icon, a Start-menu entry and an uninstaller. The installer is not
+code-signed, so Windows shows an "unknown publisher" warning on other PCs.
+The app needs the Microsoft Edge WebView2 Runtime, which is part of Windows 11
+and most Windows 10 PCs; the installer says so if it is missing.
 
 ## What converts to what
 

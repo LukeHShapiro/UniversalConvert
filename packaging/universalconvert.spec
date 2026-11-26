@@ -1,0 +1,71 @@
+# PyInstaller build description: one folder holding the desktop app
+# (UniversalConvert.exe) and the batch command (uconvert.exe) with shared
+# libraries.  Run through packaging/build.ps1.
+import os
+
+from PyInstaller.utils.hooks import collect_all, collect_data_files
+
+HERE = os.path.abspath(SPECPATH)
+
+datas, binaries, hiddenimports = [], [], []
+# Packages whose native libraries or data files PyInstaller does not find on
+# its own.
+for pkg in ("pypdfium2", "pypdfium2_raw", "pi_heif", "resvg_py", "ezdxf"):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+datas += collect_data_files("universalconvert", includes=["app/static/*"])
+notices = os.path.join(HERE, "THIRD-PARTY-NOTICES.txt")
+if os.path.exists(notices):
+    datas.append((notices, "."))
+
+EXCLUDES = ["tkinter", "matplotlib", "pytest", "IPython", "PyQt5", "PyQt6", "PySide2", "PySide6"]
+ICON = os.path.join(HERE, "app.ico")
+
+
+def analysis(script):
+    return Analysis(
+        [os.path.join(HERE, script)],
+        pathex=[],
+        binaries=binaries,
+        datas=datas,
+        hiddenimports=hiddenimports,
+        excludes=EXCLUDES,
+        noarchive=False,
+    )
+
+
+a_app = analysis("launch_app.py")
+a_cli = analysis("launch_cli.py")
+
+exe_app = EXE(
+    PYZ(a_app.pure),
+    a_app.scripts,
+    [],
+    exclude_binaries=True,
+    name="UniversalConvert",
+    console=False,
+    icon=ICON,
+    upx=False,
+)
+exe_cli = EXE(
+    PYZ(a_cli.pure),
+    a_cli.scripts,
+    [],
+    exclude_binaries=True,
+    name="uconvert",
+    console=True,
+    icon=ICON,
+    upx=False,
+)
+coll = COLLECT(
+    exe_app,
+    a_app.binaries,
+    a_app.datas,
+    exe_cli,
+    a_cli.binaries,
+    a_cli.datas,
+    upx=False,
+    name="UniversalConvert",
+)
