@@ -293,9 +293,46 @@ def test_main_lines_in_the_subject_are_kept_and_those_outside_are_not(exact_subj
         (_hline(36.0, 15.0, 45.0), False),  # wholly outside
     ])
     doc = clean.trace_clean(prepared, _only_lines(), rgb)
-    ys = sorted(round(float(np.median(p[:, 1])), 1) for p in _polys(_layer(doc, "Main lines")))
+    polys = _polys(_layer(doc, "Main lines"))
+    ys = sorted(round(float(np.median(p[:, 1])), 1) for p in polys)
     assert ys == [20.0]
     assert doc.meta["strokes"] == 1
+    # the kept line ran 5 mm past the object's edge (x = 53 at this height); that part is cut off
+    assert 52.0 < polys[0][:, 0].max() < 53.8
+    assert polys[0][:, 0].min() == pytest.approx(30.0, abs=0.3)
+
+
+def test_a_line_that_runs_off_the_subject_keeps_only_the_part_on_it(exact_subject, monkeypatch):
+    prepared, rgb, obj = scene()
+    exact_subject(obj)
+    # along the object for 30 mm, then 8 mm out into the background (a fifth of its points)
+    hook = np.vstack([_hline(20.0, 22.0, 52.0), _hline(20.0, 53.0, 61.0)[::4]])
+    # leaves the object for half a millimetre near its edge (y = 34.5 there) and comes back: left alone
+    dip = np.array([[30.0, 33.0], [36.0, 34.2], [36.3, 35.0], [36.6, 34.2], [42.0, 33.0]])
+    _stub_lines(monkeypatch, [(hook, False), (dip, False)])
+    doc = clean.trace_clean(prepared, _only_lines(straighten_mm=0.0, simplify_mm=0.02), rgb)
+    polys = _polys(_layer(doc, "Main lines"))
+    assert doc.meta["strokes"] == 2
+    long_one = max(polys, key=lambda p: np.ptp(p[:, 0]))
+    assert 52.0 < long_one[:, 0].max() < 53.8 and long_one[:, 0].min() == pytest.approx(22.0, abs=0.3)
+    short_one = min(polys, key=lambda p: np.ptp(p[:, 0]))
+    assert short_one[:, 0].min() == pytest.approx(30.0, abs=0.3) and short_one[:, 0].max() == pytest.approx(42.0, abs=0.3)
+
+
+def test_cut_to_subject_handles_closed_and_wholly_outside_strokes():
+    near = np.zeros((100, 200), dtype=bool)
+    near[:, :100] = True                        # the subject is the left half, 10 x 10 mm at 10 px/mm
+    inside = np.array([[1.0, 5.0], [9.0, 5.0]])
+    assert clean._cut_to_subject(inside, False, near, 10.0, 2.0)[0][0] is inside   # untouched
+    assert clean._cut_to_subject(np.array([[12.0, 5.0], [19.0, 5.0]]), False, near, 10.0, 2.0) == []
+    ring = np.array([[5.0, 2.0], [15.0, 2.0], [15.0, 8.0], [5.0, 8.0]])  # a closed box half on, half off
+    pieces = clean._cut_to_subject(ring, True, near, 10.0, 2.0)
+    assert len(pieces) == 1 and pieces[0][1] is False
+    piece = pieces[0][0]
+    assert piece[:, 0].max() < 10.1 and piece[:, 0].min() == pytest.approx(5.0, abs=0.01)
+    assert _length(piece, False) == pytest.approx(16.0, abs=0.6)   # 5 + 6 + 5 mm of the box is on the subject
+    # a piece left shorter than the minimum is dropped
+    assert clean._cut_to_subject(np.array([[9.0, 5.0], [19.0, 5.0]]), False, near, 10.0, 2.0) == []
 
 
 def test_lines_shorter_than_the_minimum_are_dropped(exact_subject, monkeypatch):

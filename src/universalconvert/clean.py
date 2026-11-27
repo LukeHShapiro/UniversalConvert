@@ -41,7 +41,11 @@ What it does:
    layer is a "fill" layer, otherwise a "line" layer.
 4. Main lines (``settings.detail`` > 0): strokes from
    linedraw.trace_line_drawing, keeping those at least 70 % inside the
-   subject dilated by 3 px; then, longest first, dropping any stroke of which
+   subject dilated by 3 px, and of those only the parts on the subject (a
+   stroke that follows the subject's edge and then runs off along a horizon
+   is cut where it leaves; a stray of under 1 mm outside is left alone, and
+   a cut piece shorter than half ``settings.min_length_mm`` is dropped);
+   then, longest first, dropping any stroke of which
    60 % or more lies within ``settings.merge_doubles_mm`` of strokes already
    kept; then tidying: a stroke straying less than ``settings.straighten_mm``
    from its chord becomes a straight two-point line, any other is smoothed
@@ -123,6 +127,8 @@ _NEAR_PX = 3
 _NEAR_INSIDE = 0.7
 _DOUBLE_SHARE = 0.6
 _STEP_MM = 0.25
+#: A main line may stray outside the subject for this long without being cut.
+_OUTSIDE_GAP_MM = 1.0
 #: A thin line's centre line stops this far short of each end of the bar.
 _CAP_MM = 0.5
 #: Gap used against the drawn outline and features when merge_doubles_mm is 0.
@@ -177,6 +183,43 @@ def _inside(p: np.ndarray, mask: np.ndarray, ppm: float) -> float:
     x = np.clip((p[:, 0] * ppm).astype(int), 0, w - 1)
     y = np.clip((p[:, 1] * ppm).astype(int), 0, h - 1)
     return float(mask[y, x].mean())
+
+
+def _cut_to_subject(p: np.ndarray, closed: bool, near: np.ndarray, ppm: float,
+                    min_length_mm: float) -> list[tuple[np.ndarray, bool]]:
+    """The parts of a stroke that lie on the subject (``near``: the subject a
+    little dilated). A stroke wholly on it comes back unchanged. Otherwise it
+    is cut wherever it leaves the subject for more than ``_OUTSIDE_GAP_MM``,
+    and each remaining piece at least ``min_length_mm`` long comes back as an
+    open line."""
+    q = _resample(p, _STEP_MM, closed)
+    h, w = near.shape
+    on = near[np.clip((q[:, 1] * ppm).astype(int), 0, h - 1), np.clip((q[:, 0] * ppm).astype(int), 0, w - 1)]
+    if on.all():
+        return [(p, closed)]
+    if not on.any():
+        return []
+    if closed:  # start the ring at a point off the subject, then treat it as an open line
+        start = int(np.argmin(on))
+        q, on = np.roll(q, -start, axis=0), np.roll(on, -start)
+    # runs of samples on / off the subject
+    edges = np.flatnonzero(np.diff(on.astype(np.int8))) + 1
+    starts = np.concatenate([[0], edges])
+    ends = np.concatenate([edges, [len(on)]])
+    gap = _OUTSIDE_GAP_MM / _STEP_MM
+    keep = on.copy()
+    for a, b in zip(starts, ends):
+        # a short stray off the subject, with the subject on both sides, stays
+        if not on[a] and a > 0 and b < len(on) and (b - a) <= gap:
+            keep[a:b] = True
+    edges = np.flatnonzero(np.diff(keep.astype(np.int8))) + 1
+    starts = np.concatenate([[0], edges])
+    ends = np.concatenate([edges, [len(keep)]])
+    pieces = []
+    for a, b in zip(starts, ends):
+        if keep[a] and b - a >= 2 and _length(q[a:b]) >= min_length_mm:
+            pieces.append((q[a:b].copy(), False))
+    return pieces
 
 
 def _clip(sub: Subpath, w_mm: float, h_mm: float) -> Subpath:
@@ -558,6 +601,9 @@ def trace_clean(
 
         def main_lines(raw: list[tuple[np.ndarray, bool]]) -> list[Subpath]:
             kept = [(p, c) for p, c in raw if len(p) >= 2 and _inside(p, near, ppm) >= _NEAR_INSIDE]
+            if found:  # a line that runs off the subject keeps only the part on it
+                kept = [piece for p, c in kept
+                        for piece in _cut_to_subject(p, c, near, ppm, settings.min_length_mm / 2)]
             if settings.merge_doubles_mm > 0:
                 # both sides of a thin line, drawn as one stroke, become one line
                 thin = [_thin_centre_line(p, c, settings.merge_doubles_mm) for p, c in kept]
