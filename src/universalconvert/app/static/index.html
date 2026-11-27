@@ -150,6 +150,8 @@
           <legend>Style</legend>
           <label class="check"><input type="radio" name="e-mode" value="tone"> <span>Tone layers</span></label>
           <label class="check"><input type="radio" name="e-mode" value="hatch"> <span>Hatch lines</span></label>
+          <label class="check"><input type="radio" name="e-mode" value="lines"> <span>Line drawing</span></label>
+          <label class="check"><input type="radio" name="e-mode" value="regions"> <span>Flat regions</span></label>
           <label class="check"><input type="radio" name="e-mode" value="outline"> <span>Outline</span></label>
         </fieldset>
 
@@ -171,8 +173,57 @@
             <input type="range" id="e-levels" min="2" max="16" step="1">
             <output for="e-levels" id="e-levels-out"></output>
           </div>
-          <label class="check"><input type="checkbox" id="e-balanced"> <span>Balance greys to this picture</span></label>
+          <div class="field-stack">
+            <span id="e-steps-label">Grey steps</span>
+            <div role="radiogroup" aria-labelledby="e-steps-label" class="stack tight">
+              <label class="check"><input type="radio" name="e-steps" id="e-steps-natural" value="natural"> <span>Best fit for this picture</span></label>
+              <label class="check"><input type="radio" name="e-steps" id="e-steps-even" value="even"> <span>Even steps</span></label>
+              <label class="check"><input type="radio" name="e-steps" id="e-steps-balanced" value="balanced"> <span>Equal areas</span></label>
+            </div>
+          </div>
           <label class="check"><input type="checkbox" id="e-stack"> <span>Stack darker layers over lighter</span></label>
+          <label class="check"><input type="checkbox" id="e-sharp"> <span>Keep edges sharp</span></label>
+          <div class="field-stack">
+            <label for="e-minfeat">Smallest detail</label>
+            <div class="inline"><input type="number" id="e-minfeat" min="0" step="any"> <span class="unit-label"></span></div>
+            <p class="hint">Thinner marks are dropped. 0 keeps everything.</p>
+          </div>
+        </fieldset>
+
+        <fieldset class="group" id="grp-regions">
+          <legend>Flat regions</legend>
+          <div class="field-stack">
+            <label for="e-region">Patch size</label>
+            <div class="inline"><input type="number" id="e-region" min="0.01" step="any"> <span class="unit-label"></span></div>
+          </div>
+          <div class="slider-row">
+            <label for="e-merge">Join similar patches</label>
+            <input type="range" id="e-merge" min="0" max="100" step="1">
+            <output for="e-merge" id="e-merge-out"></output>
+          </div>
+        </fieldset>
+
+        <fieldset class="group" id="grp-lines">
+          <legend>Line drawing</legend>
+          <div class="field-stack">
+            <span id="e-engine-label">Line finder</span>
+            <div role="radiogroup" aria-labelledby="e-engine-label" class="stack tight">
+              <label class="check"><input type="radio" name="e-engine" id="e-engine-neural" value="neural"> <span>Neural (follows object outlines)</span></label>
+              <label class="check"><input type="radio" name="e-engine" id="e-engine-classic" value="classic"> <span>Classic (edge detection)</span></label>
+            </div>
+            <p id="e-neural-reason" class="hint" hidden></p>
+          </div>
+          <div class="slider-row">
+            <label for="e-ldetail">Detail</label>
+            <input type="range" id="e-ldetail" min="0" max="100" step="1">
+            <output for="e-ldetail" id="e-ldetail-out"></output>
+          </div>
+          <label class="check"><input type="checkbox" id="e-two"> <span>Strong and fine lines on separate layers</span></label>
+          <div class="slider-row">
+            <label for="e-shadows">Solid shadows</label>
+            <input type="range" id="e-shadows" min="0" max="60" step="1">
+            <output for="e-shadows" id="e-shadows-out"></output>
+          </div>
         </fieldset>
 
         <fieldset class="group" id="grp-outline">
@@ -182,10 +233,15 @@
 
         <fieldset class="group">
           <legend>Picture</legend>
-          <div class="slider-row">
+          <div class="slider-row" id="row-detail">
             <label for="e-detail">Detail</label>
             <input type="range" id="e-detail" min="0" max="100" step="1">
             <output for="e-detail" id="e-detail-out"></output>
+          </div>
+          <div class="slider-row">
+            <label for="e-localc">Local contrast</label>
+            <input type="range" id="e-localc" min="0" max="100" step="1">
+            <output for="e-localc" id="e-localc-out"></output>
           </div>
           <div class="slider-row">
             <label for="e-bright">Brightness</label>
@@ -240,6 +296,7 @@
         </div>
         <p id="e-error" class="error-text" role="alert"></p>
         <p id="e-size" class="hint center"></p>
+        <p id="e-engine-note" class="hint center" role="status" hidden></p>
       </div>
 
       <div class="eng-layers">

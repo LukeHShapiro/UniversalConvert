@@ -8,3 +8,4 @@ dist/
 out/
 packaging/THIRD-PARTY-NOTICES.txt
 packaging/app.png
+packaging/models/

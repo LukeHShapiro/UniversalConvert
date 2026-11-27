@@ -9,15 +9,20 @@
   var NAMES = {
     png: 'PNG', jpeg: 'JPEG', webp: 'WebP', bmp: 'BMP', tiff: 'TIFF', gif: 'GIF',
     avif: 'AVIF', ico: 'ICO', pdf: 'PDF', svg: 'SVG', dxf: 'DXF',
-    'laser:tone': 'Laser: tone layers', 'laser:hatch': 'Laser: hatch lines', 'laser:outline': 'Laser: outline'
+    'laser:tone': 'Laser: tone layers', 'laser:hatch': 'Laser: hatch lines', 'laser:lines': 'Laser: line drawing',
+    'laser:regions': 'Laser: flat regions', 'laser:outline': 'Laser: outline'
   };
-  var DETAIL_SCALE = { tone: 0.6, hatch: 1.2, outline: 0.2 };
+  var DETAIL_SCALE = { tone: 0.6, hatch: 1.2, regions: 0.6, outline: 0.2 };
+  // Styles that split the picture into grey bands, and so share the grey controls.
+  var BAND_MODES = ['tone', 'hatch', 'regions'];
+  var STEPS = ['natural', 'even', 'balanced'];
 
   var S = {
     native: false,
     units: 'in',
     prefs: {},
     engDefaults: null,
+    neural: { available: false, device: null, reason: null },
     files: [],
     nextId: 1,
     outMode: 'same',
@@ -378,7 +383,7 @@
 
   // ------------------------------------------------------------------ engraving panel
   var E = { row: null, settings: null, timer: null, busy: false, dirty: false, open: false, showOriginal: false, look: 'result',
-            wmm: null, hmm: null, cache: [], layers: [] };
+            wmm: null, hmm: null, cache: [], layers: [], seq: 0 };
 
   function U() { return S.units === 'mm' ? 1 : MM_PER_IN; }
   function fmtLen(mm) { return S.units === 'mm' ? (Math.round(mm * 10) / 10).toString() : (Math.round(mm / MM_PER_IN * 100) / 100).toString(); }
@@ -388,9 +393,38 @@
     s = clone(s);
     var lv = s.tone.levels;
     s.hatch.levels = lv;
+    s.regions.levels = lv;
     s.hatch.crosshatch_levels = Math.min(s.hatch.crosshatch_levels, lv - 1);
     return s;
   }
+
+  // Saved settings may come from an older version: lay them over the engine's
+  // defaults so every style has every field.
+  function withDefaults(base, saved) {
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return base;
+    Object.keys(saved).forEach(function (k) {
+      if (base && typeof base[k] === 'object' && base[k] !== null && !Array.isArray(base[k])) base[k] = withDefaults(base[k], saved[k]);
+      else base[k] = saved[k];
+    });
+    return base;
+  }
+
+  // Make what the panel shows true of the settings: a list of grey steps from
+  // a preset becomes "best fit", and the line finder is one of the two choices.
+  function normaliseSettings(s) {
+    BAND_MODES.forEach(function (m) {
+      if (STEPS.indexOf(s[m].thresholds) < 0) s[m].thresholds = 'natural';
+    });
+    var l = s.lines;
+    if (l.engine === 'auto') l.engine = S.neural.available ? 'neural' : 'classic';
+    if (l.engine === 'neural' && !S.neural.available) l.engine = 'classic';
+    return s;
+  }
+
+  function lenToField(mm) {
+    return S.units === 'mm' ? Math.round(mm * 100) / 100 : Math.round(mm / MM_PER_IN * 1000) / 1000;
+  }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
   function setOut(id, text) { $(id).textContent = text; }
 
@@ -402,14 +436,35 @@
   function writeControls() {
     var s = E.settings;
     document.querySelector('input[name="e-mode"][value="' + s.mode + '"]').checked = true;
-    var part = s[s.mode];
+    // The grey controls show the chosen style's own values.
+    var band = BAND_MODES.indexOf(s.mode) >= 0 ? s[s.mode] : s.tone;
+    var active = document.activeElement;
     $('#e-levels').value = s.tone.levels;
     setOut('#e-levels-out', s.tone.levels);
-    $('#e-balanced').checked = s.tone.thresholds === 'balanced';
-    $('#e-stack').checked = s.tone.stacking === 'cumulative';
+    $('#e-steps-' + band.thresholds).checked = true;
+    $('#e-stack').checked = band.stacking === 'cumulative';
+    $('#e-sharp').checked = band.smoothing === 'edge';
+    if (active !== $('#e-minfeat')) $('#e-minfeat').value = lenToField(band.min_feature_mm);
+    $('#e-minfeat').max = lenToField(5);
+    if (active !== $('#e-region')) $('#e-region').value = lenToField(s.regions.region_mm);
+    $('#e-region').min = lenToField(0.2); $('#e-region').max = lenToField(50);
+    var mg = Math.round(s.regions.merge * 100);
+    $('#e-merge').value = mg; setOut('#e-merge-out', mg);
+    $('#e-engine-' + s.lines.engine).checked = true;
+    $('#e-engine-neural').disabled = !S.neural.available;
+    $('#e-neural-reason').hidden = S.neural.available;
+    $('#e-neural-reason').textContent = S.neural.available ? '' : (S.neural.reason || 'The neural line finder is not available.');
+    var ld = Math.round(s.lines.detail * 100);
+    $('#e-ldetail').value = ld; setOut('#e-ldetail-out', ld);
+    $('#e-two').checked = !!s.lines.two_layers;
+    var sh = Math.round(s.lines.shadows * 100);
+    $('#e-shadows').value = sh; setOut('#e-shadows-out', sh === 0 ? 'Off' : sh);
     $('#e-centre').checked = !!s.outline.centerline;
-    var d = Math.max(0, Math.min(100, Math.round((1 - part.smooth_mm / DETAIL_SCALE[s.mode]) * 100)));
+    var scale = DETAIL_SCALE[s.mode];
+    var d = scale ? Math.max(0, Math.min(100, Math.round((1 - s[s.mode].smooth_mm / scale) * 100))) : 0;
     $('#e-detail').value = d; setOut('#e-detail-out', d);
+    var lc = Math.round(s.prep.local_contrast * 100);
+    $('#e-localc').value = lc; setOut('#e-localc-out', lc);
     var b = Math.round(s.prep.brightness * 100), c = Math.round(s.prep.contrast * 100);
     $('#e-bright').value = b; setOut('#e-bright-out', b);
     $('#e-contrast').value = c; setOut('#e-contrast-out', c);
@@ -436,9 +491,13 @@
 
   function showGroups() {
     var m = E.settings.mode;
-    $('#grp-bands').hidden = m === 'outline';
+    $('#grp-bands').hidden = BAND_MODES.indexOf(m) < 0;
     $('#grp-hatch').hidden = m !== 'hatch';
+    $('#grp-regions').hidden = m !== 'regions';
+    $('#grp-lines').hidden = m !== 'lines';
     $('#grp-outline').hidden = m !== 'outline';
+    // Lines have their own Detail slider; the picture's smoothing one does not apply.
+    $('#row-detail').hidden = !DETAIL_SCALE[m];
   }
 
   function writeSize() {
@@ -457,16 +516,41 @@
     var s = E.settings;
     var mode = document.querySelector('input[name="e-mode"]:checked').value;
     var modeChanged = mode !== s.mode;
+    // What the grey controls show belongs to the style that was showing them.
+    var shown = s.mode;
     s.mode = mode;
     var lv = parseInt($('#e-levels').value, 10);
-    s.tone.levels = lv; s.hatch.levels = lv;
+    s.tone.levels = lv; s.hatch.levels = lv; s.regions.levels = lv;
     setOut('#e-levels-out', lv);
-    var bal = $('#e-balanced').checked ? 'balanced' : 'even';
-    s.tone.thresholds = bal; s.hatch.thresholds = bal;
     var stk = $('#e-stack').checked ? 'cumulative' : 'separate';
-    s.tone.stacking = stk; s.hatch.stacking = stk;
+    BAND_MODES.forEach(function (m) { s[m].stacking = stk; });
+    if (BAND_MODES.indexOf(shown) >= 0) {
+      var band = s[shown];
+      var steps = document.querySelector('input[name="e-steps"]:checked');
+      if (steps) band.thresholds = steps.value;
+      band.smoothing = $('#e-sharp').checked ? 'edge' : 'blur';
+      if (source === 'e-minfeat') {
+        var mf = parseFloat($('#e-minfeat').value);
+        if (mf >= 0) band.min_feature_mm = clamp(Math.round(mf * U() * 1000) / 1000, 0, 5);
+      }
+    }
+    if (source === 'e-region') {
+      var rg = parseFloat($('#e-region').value);
+      if (rg > 0) s.regions.region_mm = clamp(Math.round(rg * U() * 1000) / 1000, 0.2, 50);
+    }
+    s.regions.merge = parseInt($('#e-merge').value, 10) / 100;
+    setOut('#e-merge-out', $('#e-merge').value);
+    var eng = document.querySelector('input[name="e-engine"]:checked');
+    if (eng) s.lines.engine = eng.value;
+    s.lines.detail = parseInt($('#e-ldetail').value, 10) / 100;
+    setOut('#e-ldetail-out', $('#e-ldetail').value);
+    s.lines.two_layers = $('#e-two').checked;
+    s.lines.shadows = parseInt($('#e-shadows').value, 10) / 100;
+    setOut('#e-shadows-out', s.lines.shadows === 0 ? 'Off' : $('#e-shadows').value);
+    s.prep.local_contrast = parseInt($('#e-localc').value, 10) / 100;
+    setOut('#e-localc-out', $('#e-localc').value);
     s.outline.centerline = $('#e-centre').checked;
-    if (source === 'e-detail') {
+    if (source === 'e-detail' && DETAIL_SCALE[mode]) {
       var d = parseInt($('#e-detail').value, 10);
       s[mode].smooth_mm = Math.round(DETAIL_SCALE[mode] * (1 - d / 100) * 1000) / 1000;
     }
@@ -547,6 +631,22 @@
     setOut('#e-size', fmtLen(r.width_mm) + ' x ' + fmtLen(r.height_mm) + ' ' + unitWord());
     writeSize();
     if (view !== 'original') renderLayers(r.layers || []);
+    showEngineNote(r, view);
+  }
+
+  // Under the preview: which line finder drew it, or why it fell back.
+  function showEngineNote(r, view) {
+    var text = '';
+    if (view !== 'original' && E.settings.mode === 'lines') {
+      if (r.engine_note) text = r.engine_note;
+      else if (r.engine === 'neural') {
+        if (r.device) S.neural.device = r.device;
+        text = 'Drawn with the neural line finder' + (r.device ? ' on the ' + r.device : '');
+      }
+    }
+    var el = $('#e-engine-note');
+    el.textContent = text;
+    el.hidden = !text;
   }
 
   function renderLayers(layers) {
@@ -571,12 +671,15 @@
       if (E.cache[i].key === key) { applyPreview(E.cache[i].r, view); setStatus(''); return; }
     }
     E.busy = true; E.dirty = false;
+    var seq = E.seq;
     api.post('/api/engrave/preview', { path: E.row.path, frame: 0, settings: cleanSettings(E.settings), view: view, max_px: 900 }).then(function (r) {
+      // A slow line drawing may finish after the panel was closed and opened for another picture.
+      if (seq !== E.seq) return;
       E.cache.push({ key: key, r: r });
       if (E.cache.length > 8) E.cache.shift();
       if (E.open) applyPreview(r, view);
     }, function (e) {
-      $('#e-error').textContent = e.message;
+      if (seq === E.seq) $('#e-error').textContent = e.message;
     }).then(function () {
       E.busy = false;
       if (E.dirty && E.open) runPreview(); else setStatus('');
@@ -585,9 +688,10 @@
 
   function openEngrave(f) {
     E.row = f;
-    var s = clone(f.engrave || S.prefs.engrave || S.engDefaults);
+    var s = withDefaults(clone(S.engDefaults), clone(f.engrave || S.prefs.engrave || {}));
     s.mode = modeOf(f.target) || 'tone';
-    E.settings = cleanSettings(s);
+    E.settings = normaliseSettings(cleanSettings(s));
+    E.seq++;
     E.open = true; E.showOriginal = false; E.look = 'result'; E.wmm = null; E.hmm = null; E.cache = [];
     $('#e-toggle').textContent = 'Show original';
     $('#e-toggle').setAttribute('aria-pressed', 'false');
@@ -597,6 +701,7 @@
     $('#e-empty').hidden = false;
     $('#e-error').textContent = '';
     $('#e-size').textContent = '';
+    $('#e-engine-note').hidden = true;
     $('#e-layers').textContent = '';
     $('#e-layers-note').textContent = '';
     $('#engrave-file').textContent = f.name;
@@ -769,6 +874,7 @@
       S.native = !!st.native;
       S.prefs = st.prefs || {};
       S.engDefaults = st.engrave_defaults;
+      S.neural = st.neural || S.neural;
       applyUnits(S.prefs.units === 'mm' ? 'mm' : 'in');
       S.opts.overwrite = S.prefs.overwrite || 'rename';
       writeOptions();

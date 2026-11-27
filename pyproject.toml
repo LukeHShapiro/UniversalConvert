@@ -16,11 +16,17 @@ dependencies = [
     "pi-heif",
     "resvg-py",
     "pywebview",
+    "onnxruntime-directml; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
+]
+# Needed only to build the installer.
+build = [
+    "pyinstaller",
+    "onnx",
 ]
 
 [project.scripts]

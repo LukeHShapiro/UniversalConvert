@@ -19,8 +19,12 @@ switches to millimetres.
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-This freezes the app with PyInstaller and wraps it with Inno Setup 6 (which
-must be installed). The result is `dist\UniversalConvert-Setup-<version>.exe`.
+This downloads and converts the neural model (`packaging\fetch_model.py`;
+pass `-ModelSource FILE` to use a copy you already have), freezes the app with
+PyInstaller and wraps it with Inno Setup 6 (which must be installed). It needs
+the build extras: `uv pip install -e ".[dev,build]"`. The result is
+`dist\UniversalConvert-Setup-<version>.exe`, about 225 MB, most of it the
+neural model and its runtime.
 It installs for the current user without an administrator prompt, and adds a
 desktop icon, a Start-menu entry and an uninstaller. The installer is not
 code-signed, so Windows shows an "unknown publisher" warning on other PCs.
@@ -82,6 +86,18 @@ one file. `--save-preset FILE` and `--preset FILE` store and reuse settings.
   the picture is darker.
 * **Outline**: edges of logos and line art as strokes, or the centre line of
   each stroke with `--centerline`.
+* **Line drawing** (`--mode lines`): a photo as single-line strokes. The
+  neural line finder (a small pretrained network, DexiNed) follows object
+  outlines and ignores texture; the classic one is plain edge detection.
+  Strong and fine strokes go on two layers. The neural finder uses the
+  graphics card when there is one (a few seconds) and the processor otherwise.
+* **Flat regions** (`--mode regions`): the picture is first divided into
+  patches that follow its edges, then traced as tone layers.
+
+Tone layers and flat regions smooth the picture in a way that keeps edges
+sharp, choose the grey steps from the picture's own tones, and drop marks
+thinner than 0.3 mm. `--smoothing blur --thresholds even --min-feature 0mm`
+gives the earlier behaviour.
 
 The colours are LightBurn's own layer colours, so each grey lands on its own
 LightBurn layer; any software that separates work by colour will split them

@@ -59,7 +59,14 @@ def licence_texts(dist: metadata.Distribution) -> list[tuple[str, str]]:
         parts = [p.lower() for p in f.parts]
         name = parts[-1]
         in_meta = any(p.endswith(".dist-info") for p in parts)
-        if in_meta and re.search(r"(licen[cs]e|copying|notice|authors)", name) and not name.endswith(".py"):
+        if name.endswith((".py", ".pyc")):
+            continue
+        named = bool(re.search(r"(licen[cs]e|copying|notice|authors)", name))
+        # Newer wheels keep licences under <dist-info>/licenses/ with names such
+        # as "Apache-2.0.txt"; some packages keep LICENSE beside their code.
+        in_licences_dir = in_meta and "licenses" in parts[:-1]
+        beside_code = len(parts) <= 2 and bool(re.match(r"(licen[cs]e|copying|notice|thirdpartynotices)", name))
+        if (in_meta and (named or in_licences_dir)) or beside_code:
             try:
                 texts.append((f.name, Path(dist.locate_file(f)).read_text(encoding="utf-8", errors="replace")))
             except OSError:
@@ -90,6 +97,11 @@ def main() -> int:
             lines += ["(This package ships no licence file; see its home page.)", ""]
         for fname, text in texts:
             lines += [f"--- {fname} ---", text.rstrip(), ""]
+    # Bundled data files that carry their own licence (the neural model).
+    for extra in sorted((Path(__file__).parent / "models").glob("LICENSE-*.txt")):
+        name = extra.stem.replace("LICENSE-", "")
+        lines += ["=" * 78, f"{name} (neural edge-finder model, bundled as data)", "=" * 78, "",
+                  extra.read_text(encoding="utf-8", errors="replace").rstrip(), ""]
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {out} ({out.stat().st_size // 1024} KB); packages without a licence file: {missing or 'none'}")
     return 0

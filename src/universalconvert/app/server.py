@@ -33,12 +33,15 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import APP_NAME, __version__, convert, raster_io
-from ..settings import EngraveSettings, SettingsError
+from ..settings import MODES, EngraveSettings, SettingsError
 
 log = logging.getLogger("universalconvert.app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-LASER_MODES = ("tone", "hatch", "outline")
+#: Engraving styles in the order the window lists them. Any style the engine
+#: gains later is appended, so the list never falls behind settings.MODES.
+_MODE_ORDER = ("tone", "hatch", "lines", "regions", "outline")
+LASER_MODES = tuple(m for m in _MODE_ORDER if m in MODES) + tuple(m for m in MODES if m not in _MODE_ORDER)
 LASER_TARGETS = tuple(f"laser:{m}" for m in LASER_MODES)
 MAX_BODY_BYTES = 8 * 1024 * 1024
 #: The longest side, in pixels, the cached copy of a picture keeps for previews.
@@ -155,7 +158,7 @@ def _count_text(n: int, noun: str) -> str:
 
 def laser_targets_for(kind: str | None, targets: list[str]) -> list[str]:
     """Pictures and PDFs reach SVG and DXF only through the engraving
-    settings, so those two become the three laser choices."""
+    settings, so those two become the laser choices, one per style."""
     if kind in ("image", "pdf"):
         return [t for t in targets if t not in ("svg", "dxf")] + list(LASER_TARGETS)
     return targets
@@ -370,6 +373,39 @@ class Batch:
             self.items[index].update(changes)
 
 
+#: "graphics card" or "processor" once the neural edge finder has run, else
+#: None. /api/state reports this instead of loading the network to find out.
+_neural_device: str | None = None
+
+
+def _note_engine(doc) -> str | None:
+    """After a line drawing: remember what the neural finder ran on, and return
+    the sentence the engine recorded when it had to fall back (or None)."""
+    global _neural_device
+    meta = getattr(doc, "meta", None) or {}
+    if meta.get("engine") == "neural":
+        from .. import neural
+
+        try:
+            _neural_device = neural.device()
+        except Exception:  # the drawing exists; the label is a courtesy
+            pass
+    return meta.get("engine_note") or None
+
+
+def neural_info() -> dict:
+    """The neural edge finder's status for /api/state. Cheap: it never loads
+    the network, which can take seconds and holds a lock while it runs."""
+    from .. import neural
+
+    try:
+        ok = bool(neural.available())
+        reason = None if ok else neural.unavailable_reason()
+    except Exception:
+        ok, reason = False, "The neural edge finder could not be checked."
+    return {"available": ok, "device": _neural_device if ok else None, "reason": reason}
+
+
 def _run_laser_job(job: dict, folder: Path, item_warnings: list[str]) -> list[str]:
     from ..pipeline import engrave, export_document
 
@@ -394,6 +430,9 @@ def _run_laser_job(job: dict, folder: Path, item_warnings: list[str]) -> list[st
         if kind == "pdf" and settings.prep.width_mm is None and settings.prep.height_mm is None:
             settings.prep.width_mm = loaded.image.width * 25.4 / opts.dpi
         doc = engrave(loaded.image, settings, title=src.stem)
+        note = _note_engine(doc)
+        if note and note not in item_warnings:
+            item_warnings.append(note)
         stem = f"{src.stem}-{i + 1:03d}" if len(wanted) > 1 else src.stem
         paths = export_document(doc, folder, stem, settings.export, source_name=src.name)
         written.extend(str(p) for p in paths)
@@ -502,15 +541,18 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
 
     # Faster than the real thing: straight edges, and just enough pixels for
     # the picture on screen.
-    settings.tone.curves = False
-    settings.outline.curves = False
+    for name in ("tone", "outline", "lines", "regions"):
+        setattr(getattr(settings, name), "curves", False)
     wmm, hmm = page_size_mm(image.width, image.height, settings.prep)
     wanted = max_px / max(wmm, hmm)
     ppm = max(1.0, min(_mode_resolution(settings), wanted))
-    part = {"tone": settings.tone, "hatch": settings.hatch, "outline": settings.outline}[settings.mode]
-    part.resolution = ppm
+    getattr(settings, settings.mode).resolution = ppm
+    # A line drawing's strokes are 0.1 mm wide, under a pixel at preview size,
+    # so draw them about two pixels wide to read as lines.
+    stroke_mm = max(0.1, 2.0 / ppm) if settings.mode == "lines" else 0.1
 
     layers: list[dict] = []
+    engine = engine_note = device = None
     try:
         if view == "original":
             prepared = prepare(image, settings.prep, ppm)
@@ -519,6 +561,10 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
         else:
             doc = engrave(image, settings, title="")
             width_mm, height_mm = doc.width_mm, doc.height_mm
+            engine_note = _note_engine(doc)
+            engine = doc.meta.get("engine")
+            if engine == "neural":
+                device = _neural_device
             for layer in doc.non_empty_layers():
                 tone = layer.meta.get("tone", layer.meta.get("band_tone"))
                 layers.append({
@@ -531,9 +577,9 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
             pixels = max(1.0, width_mm * ppm) * max(1.0, height_mm * ppm)
             sample = 2 if pixels < 700_000 else 1
             if view == "colors":
-                picture = to_image(render_colors(doc, ppm, supersample=sample), "RGB")
+                picture = to_image(render_colors(doc, ppm, supersample=sample, stroke_mm=stroke_mm), "RGB")
             else:
-                picture = to_image(render_tone(doc, ppm, supersample=sample), "L")
+                picture = to_image(render_tone(doc, ppm, supersample=sample, stroke_mm=stroke_mm), "L")
     except SettingsError as exc:
         raise ApiError(str(exc)) from None
     except MemoryError:
@@ -543,6 +589,9 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
         "width_mm": width_mm,
         "height_mm": height_mm,
         "layers": layers,
+        "engine": engine,
+        "engine_note": engine_note,
+        "device": device,
         "seconds": round(time.perf_counter() - started, 3),
     }
 
@@ -607,6 +656,7 @@ class AppServer:
             "prefs": self.prefs.load(),
             "engrave_defaults": EngraveSettings().to_dict(),
             "targets": list(convert.TARGETS),
+            "neural": neural_info(),
         }
 
     def api_describe(self, body: dict) -> dict:

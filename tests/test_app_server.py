@@ -12,14 +12,17 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
-from universalconvert import convert, raster_io
+from universalconvert import convert, neural, raster_io, settings as uc_settings
 from universalconvert.app import server as srv
 from universalconvert.settings import EngraveSettings
 
 STATIC = Path(srv.STATIC_DIR)
+LASER_TARGETS_IN_ORDER = ["laser:tone", "laser:hatch", "laser:lines", "laser:regions", "laser:outline"]
+NEURAL_MODELS = Path(r"L:\_scratch\greylayers\models\dexined")
 
 
 # --------------------------------------------------------------------------
@@ -317,7 +320,7 @@ def test_describe_a_folder_of_real_files(client, samples):
     assert photo["error"] is None
     assert "jpeg" not in photo["targets"]
     assert "svg" not in photo["targets"] and "dxf" not in photo["targets"]
-    assert photo["targets"][-3:] == ["laser:tone", "laser:hatch", "laser:outline"]
+    assert photo["targets"][-5:] == LASER_TARGETS_IN_ORDER
     assert {"png", "webp", "pdf"} <= set(photo["targets"])
 
     assert files["small.png"]["detail"] == "300 x 200 px"
@@ -325,7 +328,7 @@ def test_describe_a_folder_of_real_files(client, samples):
 
     pdf = files["scan.pdf"]
     assert (pdf["kind"], pdf["format"], pdf["detail"], pdf["frames"]) == ("pdf", "PDF", "8.50 x 11.00 in, 2 pages", 2)
-    assert pdf["targets"][-3:] == ["laser:tone", "laser:hatch", "laser:outline"]
+    assert pdf["targets"][-5:] == LASER_TARGETS_IN_ORDER
     assert "svg" not in pdf["targets"] and "pdf" not in pdf["targets"] and "png" in pdf["targets"]
 
     svg = files["logo.svg"]
@@ -612,3 +615,326 @@ def test_preview_does_not_change_the_callers_settings(client, samples):
     before = json.dumps(s, sort_keys=True)
     client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s, "max_px": 200})
     assert json.dumps(s, sort_keys=True) == before
+
+
+# --------------------------------------------------------------------------
+# line drawings and flat regions
+# --------------------------------------------------------------------------
+LINES_FAST = {
+    "prep": {"width_mm": 40.0},
+    "lines": {"engine": "classic", "resolution": 6.0, "two_layers": True},
+    "export": {"formats": ["svg"], "sidecar": True},
+}
+REGIONS_FAST = {
+    "prep": {"width_mm": 30.0},
+    "regions": {"levels": 4, "resolution": 6.0, "region_mm": 2.0},
+    "export": {"formats": ["svg"], "sidecar": True},
+}
+
+
+def svg_layers(path: Path) -> tuple[float, float, int]:
+    """Page size in mm and the number of layer groups, read back from a file."""
+    from universalconvert.importers.svg_in import read_svg
+
+    text = path.read_text(encoding="utf-8")
+    groups = len(re.findall(r'<g id="layer-\d+"', text))
+    doc = read_svg(path)
+    return doc.width_mm, doc.height_mm, groups
+
+
+def settings_for(mode, **parts):
+    s = EngraveSettings().to_dict()
+    s["mode"] = mode
+    s["prep"]["width_mm"] = 40.0
+    s["lines"].update(engine="classic")
+    for name, values in parts.items():
+        s[name].update(values)
+    return s
+
+
+@pytest.fixture
+def neural_models(monkeypatch):
+    if not (NEURAL_MODELS / neural.MODEL_FILE).is_file():
+        pytest.skip(f"the neural model {neural.MODEL_FILE} is not in {NEURAL_MODELS}")
+    monkeypatch.setenv(neural.MODELS_ENV, str(NEURAL_MODELS))
+    if not neural.available():
+        pytest.skip("onnxruntime is not installed, so the neural edge finder cannot run")
+
+
+def test_every_engraving_style_is_a_laser_target():
+    assert list(srv.LASER_TARGETS) == LASER_TARGETS_IN_ORDER
+    assert {t.split(":", 1)[1] for t in srv.LASER_TARGETS} == set(uc_settings.MODES)
+
+
+def test_convert_batch_with_line_drawing_and_flat_regions(client, samples, tmp_path):
+    out = tmp_path / "laser"
+    jobs = [
+        {"path": str(samples / "photo.jpg"), "target": "laser:lines", "engrave": LINES_FAST},
+        {"path": str(samples / "photo.jpg"), "target": "laser:regions", "engrave": REGIONS_FAST},
+    ]
+    result = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(out)})["batch"])
+    lines, regions = result["items"]
+    assert lines["status"] == "done" and regions["status"] == "done", result
+
+    svg = next(Path(p) for p in lines["outputs"] if p.endswith(".svg"))
+    w, h, n = svg_layers(svg)
+    assert abs(w - 40.0) < 0.01 and abs(h - 40.0 * 400 / 600) < 0.05
+    assert n == 2                                       # strong and fine lines
+    assert lines["warnings"] == []                      # classic was asked for, nothing to apologise for
+    assert "Lines, bold" in svg.read_text(encoding="utf-8")
+
+    svg = next(Path(p) for p in regions["outputs"] if p.endswith(".svg"))
+    w, h, n = svg_layers(svg)
+    assert abs(w - 30.0) < 0.01 and abs(h - 20.0) < 0.05
+    assert 2 <= n <= 3                                  # 4 greys = 3 engraved bands, a band may come out empty
+    sheet = next(Path(p) for p in regions["outputs"] if p.endswith(".txt")).read_text(encoding="utf-8")
+    assert f"Layers: {n}" in sheet
+
+
+def test_lines_with_one_layer_and_solid_shadows(client, samples, tmp_path):
+    engrave = {"prep": {"width_mm": 40.0}, "export": {"formats": ["svg"], "sidecar": False},
+               "lines": {"engine": "classic", "resolution": 6.0, "two_layers": False, "shadows": 0.3}}
+    jobs = [{"path": str(samples / "photo.jpg"), "target": "laser:lines", "engrave": engrave}]
+    item = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(tmp_path / "one")})["batch"])["items"][0]
+    assert item["status"] == "done"
+    assert svg_layers(Path(item["outputs"][0]))[2] == 2     # solid shadows + one line layer
+
+
+def test_convert_names_a_fallback_from_the_neural_finder(client, samples, tmp_path, monkeypatch):
+    monkeypatch.setattr(neural, "model_path", lambda: None)
+    engrave = {"prep": {"width_mm": 30.0}, "export": {"formats": ["svg"]},
+               "lines": {"engine": "neural", "resolution": 6.0}}
+    jobs = [{"path": str(samples / "photo.jpg"), "target": "laser:lines", "engrave": engrave}]
+    item = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(tmp_path / "fb")})["batch"])["items"][0]
+    assert item["status"] == "done"
+    assert item["warnings"] and "classic" in item["warnings"][0].lower()
+
+
+def test_convert_refuses_bad_line_and_region_settings(client, samples):
+    photo = str(samples / "photo.jpg")
+    for target, engrave, word in (
+        ("laser:lines", {"lines": {"detail": 3}}, "detail"),
+        ("laser:lines", {"lines": {"engine": "quantum"}}, "engine"),
+        ("laser:lines", {"lines": {"shadows": 1}}, "shadows"),
+        ("laser:regions", {"regions": {"merge": 5}}, "merge"),
+        ("laser:regions", {"regions": {"region_mm": 0}}, "region_mm"),
+        ("laser:tone", {"tone": {"thresholds": "wild"}}, "thresholds"),
+    ):
+        status, data = client.post("/api/convert", {"jobs": [{"path": photo, "target": target, "engrave": engrave}]})
+        assert status == 400 and word in data["error"], (engrave, data)
+
+
+@pytest.mark.parametrize("mode", uc_settings.MODES)
+def test_preview_accepts_every_mode_there_is(client, samples, mode):
+    data = client.ok("POST", "/api/engrave/preview", {
+        "path": str(samples / "photo.jpg"), "settings": settings_for(mode, tone={"levels": 3}, hatch={"levels": 3},
+                                                                       regions={"levels": 3}), "max_px": 300})
+    img = png_info(data["image"])
+    assert abs(img.width / img.height - 1.5) < 0.03
+    assert data["layers"]
+
+
+def test_preview_of_a_line_drawing_shows_both_stroke_layers(client, samples):
+    path = str(samples / "photo.jpg")
+    s = settings_for("lines")
+    result = client.ok("POST", "/api/engrave/preview", {"path": path, "settings": s, "view": "result", "max_px": 600})
+    colors = client.ok("POST", "/api/engrave/preview", {"path": path, "settings": s, "view": "colors", "max_px": 600})
+    for data in (result, colors):
+        img = png_info(data["image"])
+        assert max(img.size) <= 605 and abs(img.width / img.height - 1.5) < 0.02
+        assert abs(data["width_mm"] / data["height_mm"] - 1.5) < 0.02
+        assert [l["name"] for l in data["layers"]] == ["Lines, fine", "Lines, bold"]
+        assert all(l["mode"] == "line" and l["dark"] is None and l["nodes"] > 0 for l in data["layers"])
+        assert data["engine"] == "classic" and data["engine_note"] is None and data["device"] is None
+    grey = png_info(result["image"])
+    assert grey.mode == "L" and grey.getextrema()[0] < 60       # lines are dark enough to read
+    ink = int((np.asarray(grey) < 128).sum())
+    assert ink > 0.01 * grey.width * grey.height               # and thick enough to see at this size
+
+    rgb = png_info(colors["image"]).convert("RGB")
+    seen = {"#{:02x}{:02x}{:02x}".format(*c) for _n, c in rgb.getcolors(1 << 20)}
+    fine, bold = (l["color"] for l in colors["layers"])
+    assert fine != bold
+    assert fine in seen and bold in seen, (fine, bold)
+
+
+def test_preview_of_a_line_drawing_with_shadows_and_one_layer(client, samples):
+    s = settings_for("lines", lines={"two_layers": False, "shadows": 0.35})
+    data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s,
+                                                       "view": "colors", "max_px": 400})
+    assert [l["name"] for l in data["layers"]][-1] == "Lines"
+    assert len(data["layers"]) == 2 and data["layers"][0]["mode"] == "fill"
+
+
+def test_preview_of_flat_regions(client, samples):
+    s = settings_for("regions", regions={"levels": 4, "region_mm": 2.0, "merge": 0.6})
+    for view in ("result", "colors"):
+        data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s,
+                                                           "view": view, "max_px": 400})
+        img = png_info(data["image"])
+        assert abs(img.width / img.height - 1.5) < 0.03
+        assert 2 <= len(data["layers"]) <= 3
+        assert all(l["mode"] == "fill" and isinstance(l["dark"], int) for l in data["layers"])
+        assert data["engine"] is None and data["engine_note"] is None
+    assert data["width_mm"] == pytest.approx(40.0)
+
+
+def test_preview_says_why_the_neural_finder_was_not_used(client, samples, monkeypatch):
+    monkeypatch.setattr(neural, "model_path", lambda: None)
+    s = settings_for("lines", lines={"engine": "neural"})
+    data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s, "max_px": 300})
+    assert data["engine"] == "classic"
+    assert data["engine_note"] and "classic" in data["engine_note"].lower()
+    assert data["layers"]
+
+
+def test_preview_with_the_neural_finder(client, samples, neural_models):
+    s = settings_for("lines", lines={"engine": "neural", "quality": "fast"})
+    data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s,
+                                                       "view": "colors", "max_px": 500})
+    img = png_info(data["image"])
+    assert abs(img.width / img.height - 1.5) < 0.02
+    assert data["engine"] == "neural" and data["engine_note"] is None
+    assert data["device"] in ("graphics card", "processor")
+    assert [l["name"] for l in data["layers"]] == ["Lines, fine", "Lines, bold"]
+    # once it has run, the state knows what it ran on
+    assert client.ok("GET", "/api/state")["neural"] == {"available": True, "device": data["device"], "reason": None}
+
+
+def test_state_reports_the_neural_finder(client, monkeypatch):
+    monkeypatch.setattr(srv, "_neural_device", None)
+    monkeypatch.setattr(neural, "available", lambda: False)
+    monkeypatch.setattr(neural, "unavailable_reason", lambda: "The model file was not found.")
+    assert client.ok("GET", "/api/state")["neural"] == {
+        "available": False, "device": None, "reason": "The model file was not found."}
+
+    def loaded():
+        raise AssertionError("asking for the state must not load the network")
+
+    monkeypatch.setattr(neural, "available", lambda: True)
+    monkeypatch.setattr(neural, "unavailable_reason", lambda: None)
+    monkeypatch.setattr(neural, "device", loaded)
+    assert client.ok("GET", "/api/state")["neural"] == {"available": True, "device": None, "reason": None}
+    monkeypatch.setattr(srv, "_neural_device", "graphics card")
+    assert client.ok("GET", "/api/state")["neural"]["device"] == "graphics card"
+
+
+def test_state_neural_block_matches_the_engine(client, monkeypatch):
+    monkeypatch.setattr(srv, "_neural_device", None)
+    block = client.ok("GET", "/api/state")["neural"]
+    assert set(block) == {"available", "device", "reason"}
+    assert block["available"] is neural.available()
+    assert (block["reason"] is None) == block["available"]
+    assert block["device"] is None
+
+
+def test_a_slow_preview_does_not_block_other_requests(client, samples, monkeypatch):
+    import threading
+
+    from universalconvert import pipeline
+
+    real = pipeline.engrave
+    started = threading.Event()
+
+    def slow(*a, **kw):
+        started.set()
+        time.sleep(2.0)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(pipeline, "engrave", slow)
+    box = {}
+
+    def run():
+        box["r"] = client.post("/api/engrave/preview", {"path": str(samples / "photo.jpg"),
+                                                         "settings": settings_for("lines"), "max_px": 200})
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(10)
+    began = time.perf_counter()
+    assert client.ok("GET", "/api/state")["app"] == "UniversalConvert"
+    assert client.ok("POST", "/api/describe", {"paths": [str(samples / "small.png")]})["files"][0]["error"] is None
+    assert client.ok("GET", "/api/prefs")["units"] == "in"
+    assert time.perf_counter() - began < 1.5, "other requests waited for the preview"
+    worker.join(30)
+    assert box["r"][0] == 200
+
+
+def test_preview_reports_bad_line_and_region_settings_in_plain_words(client, samples):
+    path = str(samples / "photo.jpg")
+    for settings, word in (
+        ({"lines": {"detail": 2}}, "detail"),
+        ({"lines": {"engine": "magic"}}, "engine"),
+        ({"regions": {"merge": -1}}, "merge"),
+        ({"regions": {"region_mm": 500}}, "region_mm"),
+        ({"prep": {"local_contrast": 4}}, "local_contrast"),
+        ({"tone": {"smoothing": "smudge"}}, "smoothing"),
+        ({"hatch": {"min_feature_mm": -1}}, "min_feature_mm"),
+    ):
+        status, data = client.post("/api/engrave/preview", {"path": path, "settings": {"mode": "lines", **settings}})
+        assert status == 400 and word in data["error"], (settings, data)
+        assert "Traceback" not in data["error"]
+
+
+def test_photo_quality_options_reach_the_engine(client, samples):
+    """Each of the new tone, hatch and regions options changes the picture."""
+    path = str(samples / "photo.jpg")
+
+    def layers(mode, **parts):
+        merged = {"tone": {"levels": 4}, "hatch": {"levels": 4}, "regions": {"levels": 4}}
+        for name, values in parts.items():
+            merged[name] = {**merged.get(name, {}), **values}
+        s = settings_for(mode, **merged)
+        data = client.ok("POST", "/api/engrave/preview", {"path": path, "settings": s, "view": "colors", "max_px": 400})
+        return data["image"], [l["nodes"] for l in data["layers"]]
+
+    for mode in ("tone", "hatch", "regions"):
+        base = layers(mode)
+        for part in (
+            {mode: {"thresholds": "even"}}, {mode: {"thresholds": "balanced"}},
+            {mode: {"smoothing": "blur" if mode != "hatch" else "edge"}}, {mode: {"min_feature_mm": 1.5}},
+        ):
+            assert layers(mode, **part) != base, (mode, part)
+    assert layers("tone", prep={"local_contrast": 1.0}) != layers("tone")
+
+
+def test_prefs_keep_the_new_settings(client):
+    s = EngraveSettings()
+    s.mode = "lines"
+    s.lines.engine = "neural"
+    s.lines.shadows = 0.2
+    s.regions.merge = 0.9
+    s.tone.thresholds = "balanced"
+    s.prep.local_contrast = 0.5
+    client.ok("POST", "/api/prefs", {"engrave": s.to_dict()})
+    again = client.ok("GET", "/api/prefs")["engrave"]
+    assert again["mode"] == "lines" and again["lines"]["engine"] == "neural" and again["regions"]["merge"] == 0.9
+    assert again["tone"]["thresholds"] == "balanced" and again["prep"]["local_contrast"] == 0.5
+
+
+# --------------------------------------------------------------------------
+# the page itself
+# --------------------------------------------------------------------------
+def test_page_offers_every_new_control_with_a_label():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    for text in ("Tone layers", "Hatch lines", "Line drawing", "Flat regions", "Outline",
+                 "Grey steps", "Best fit for this picture", "Even steps", "Equal areas",
+                 "Keep edges sharp", "Smallest detail", "Local contrast", "Patch size",
+                 "Join similar patches", "Line finder", "Neural (follows object outlines)",
+                 "Classic (edge detection)", "Strong and fine lines on separate layers", "Solid shadows"):
+        assert text in html, text
+    assert "Balance greys to this picture" not in html
+    for target in ("Laser: tone layers", "Laser: hatch lines", "Laser: line drawing",
+                   "Laser: flat regions", "Laser: outline"):
+        assert f"'{target}'" in js, target
+    # every label points at a real control, and every labelled group at a real label
+    all_ids = re.findall(r'\bid="([^"]+)"', html)
+    ids = set(all_ids)
+    assert len(ids) == len(all_ids), "duplicate ids"
+    for ref in re.findall(r'\bfor="([^"]+)"', html):
+        assert ref in ids, ref
+    for ref in re.findall(r'aria-labelledby="([^"]+)"', html):
+        assert ref in ids, ref
+    for m in ("tone", "hatch", "lines", "regions", "outline"):
+        assert f'name="e-mode" value="{m}"' in html

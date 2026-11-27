@@ -289,6 +289,12 @@ progress::-moz-progress-bar { background: var(--accent); }
    they wrapped onto four lines, so stack each label above its field. */
 #grp-hatch .row2 { grid-template-columns: 1fr; gap: 4px; }
 #grp-hatch .row2 label:not(:first-child) { margin-top: 8px; }
+/* A long label sits above its field or choices, never squeezed beside them. */
+.field-stack { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-stack > .hint { margin: 0; }
+.stack.tight { padding-top: 0; gap: 4px; }
+.check span { min-width: 0; }
+.check input { flex: none; }
 .slider-row { display: grid; grid-template-columns: 1fr 40px; grid-template-areas: "l o" "s s"; gap: 0 8px; align-items: center; }
 .slider-row label { grid-area: l; }
 .slider-row output { grid-area: o; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }

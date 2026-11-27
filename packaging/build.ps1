@@ -10,6 +10,8 @@ param(
     [string]$Python = "L:\_scratch\greylayers\venv\Scripts\python.exe",
     [string]$Work = "L:\_scratch\greylayers\package",
     [string]$Iscc = "",
+    # An already downloaded copy of the neural model; downloaded if empty.
+    [string]$ModelSource = "",
     [switch]$SkipInstaller,
     [switch]$SkipFreeze
 )
@@ -24,6 +26,10 @@ Write-Host "UniversalConvert $version"
 
 & $Python (Join-Path $here "make_icon.py") (Join-Path $here "app.ico")
 if ($LASTEXITCODE -ne 0) { throw "icon step failed" }
+$modelArgs = @((Join-Path $here "fetch_model.py"), (Join-Path $here "models"))
+if ($ModelSource) { $modelArgs += @("--source", $ModelSource) }
+& $Python @modelArgs
+if ($LASTEXITCODE -ne 0) { throw "model step failed" }
 & $Python (Join-Path $here "make_notices.py") (Join-Path $here "THIRD-PARTY-NOTICES.txt")
 if ($LASTEXITCODE -ne 0) { throw "notices step failed" }
 

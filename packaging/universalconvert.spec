@@ -10,12 +10,18 @@ HERE = os.path.abspath(SPECPATH)
 datas, binaries, hiddenimports = [], [], []
 # Packages whose native libraries or data files PyInstaller does not find on
 # its own.
-for pkg in ("pypdfium2", "pypdfium2_raw", "pi_heif", "resvg_py", "ezdxf"):
+for pkg in ("pypdfium2", "pypdfium2_raw", "pi_heif", "resvg_py", "ezdxf", "onnxruntime"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
     hiddenimports += h
 datas += collect_data_files("universalconvert", includes=["app/static/*"])
+# The neural edge finder's model, prepared by fetch_model.py. Without it the
+# app still works and offers only the classic line finder.
+for name in ("dexined_float.onnx", "LICENSE-DexiNed.txt"):
+    model_file = os.path.join(HERE, "models", name)
+    if os.path.exists(model_file):
+        datas.append((model_file, os.path.join("universalconvert", "models")))
 notices = os.path.join(HERE, "THIRD-PARTY-NOTICES.txt")
 if os.path.exists(notices):
     datas.append((notices, "."))
