@@ -630,3 +630,160 @@ def test_performance_2000x1500_eight_levels():
         print(f"2000x1500 8 levels curves={curves}: {dt:.2f}s, {doc.node_count} nodes")
         assert dt < limit
         assert len(doc.layers) == 7 and doc.node_count > 1000
+
+
+# -- lines around the grey regions -------------------------------------------
+
+from universalconvert.palette import LIGHTBURN_LAYERS
+from universalconvert.rasterize import line_coverage
+from universalconvert.tone import outline_layer
+
+
+def _outline_doc(grey, ppm=10.0, **kw):
+    kw.setdefault("outline", True)
+    return trace(grey, ppm, **kw)
+
+
+def _flat(sub, tol=0.005):
+    return sub.flatten(tol)
+
+
+def _stroke_length(sub) -> float:
+    return sub.length(0.005)
+
+
+def _on_edge_segments(sub, w, h, eps=1e-6) -> int:
+    """Segments of a stroke lying on a page side, found with plain comparisons
+    rather than the module's own bit sets."""
+    p = _flat(sub)
+    pairs = list(zip(p[:-1], p[1:]))
+    if sub.closed:
+        pairs.append((p[-1], p[0]))
+    count = 0
+    for a, b in pairs:
+        if ((abs(a[0]) <= eps and abs(b[0]) <= eps) or (abs(a[0] - w) <= eps and abs(b[0] - w) <= eps)
+                or (abs(a[1]) <= eps and abs(b[1]) <= eps) or (abs(a[1] - h) <= eps and abs(b[1] - h) <= eps)):
+            count += 1
+    return count
+
+
+@pytest.mark.parametrize("curves", [False, True])
+def test_outline_of_a_disc_is_one_closed_circle(curves):
+    doc = _outline_doc(disc_image(), levels=2, thresholds="even", curves=curves)
+    assert doc.meta["outline"] is True
+    layer = doc.layers[-1]
+    assert layer.name == "Outlines" and layer.mode == "line"
+    # no "tone" key: an outline is a drawn line, not a grey level, so layer
+    # lists show no darkness for it (renderers draw a toneless layer dark)
+    assert layer.meta == {"kind": "outline"}
+    assert len(layer.subpaths) == 1 and layer.subpaths[0].closed
+    pts = _flat(layer.subpaths[0])
+    r = 6.0  # the true circle: centre (10, 10) mm, radius 6 mm
+    assert np.abs(np.hypot(pts[:, 0] - 10.0, pts[:, 1] - 10.0) - r).max() < 0.1
+    assert _stroke_length(layer.subpaths[0]) == pytest.approx(2 * np.pi * r, rel=0.02)
+
+
+@pytest.mark.parametrize("curves", [False, True])
+def test_outline_of_a_half_black_picture_is_one_open_stroke_down_the_middle(curves):
+    g = np.ones((200, 200), dtype=np.float32)
+    g[:, :100] = 0.0
+    doc = _outline_doc(g, levels=2, thresholds="even", curves=curves)
+    layer = doc.layers[-1]
+    assert len(layer.subpaths) == 1
+    sub = layer.subpaths[0]
+    assert not sub.closed
+    assert _stroke_length(sub) == pytest.approx(20.0, rel=0.02)
+    assert np.abs(_flat(sub)[:, 0] - 10.0).max() < 0.1
+    assert _on_edge_segments(sub, doc.width_mm, doc.height_mm) == 0
+
+
+@pytest.mark.parametrize("curves", [False, True])
+def test_outline_of_nested_tones_is_one_stroke_per_boundary(curves):
+    g = np.ones((200, 200), dtype=np.float32)
+    yy, xx = np.mgrid[0:200, 0:200] + 0.5
+    rr = np.hypot(xx - 100, yy - 100)
+    g[rr < 70] = 0.5
+    g[rr < 30] = 0.0
+    doc = _outline_doc(g, levels=3, thresholds="even", curves=curves)
+    layer = doc.layers[-1]
+    assert len(layer.subpaths) == 2 and all(s.closed for s in layer.subpaths)
+    radii = sorted(float(np.hypot(*(_flat(s) - 10.0).T).mean()) for s in layer.subpaths)
+    assert radii == pytest.approx([3.0, 7.0], abs=0.1)
+    lengths = sorted(_stroke_length(s) for s in layer.subpaths)
+    assert lengths == pytest.approx([2 * np.pi * 3.0, 2 * np.pi * 7.0], rel=0.02)
+
+
+@pytest.mark.parametrize("curves", [False, True])
+def test_outline_of_a_uniform_black_picture_is_empty(curves):
+    doc = _outline_doc(np.zeros((100, 100), dtype=np.float32), levels=3, curves=curves)
+    layer = doc.layers[-1]
+    assert layer.name == "Outlines" and layer.subpaths == []
+    assert doc.problems() == []
+
+
+def test_outline_off_leaves_the_document_as_it_was():
+    off = trace(disc_image(), levels=3)
+    assert len(off.layers) == 2 and "outline" not in off.meta
+    on = _outline_doc(disc_image(), levels=3)
+    assert [l.name for l in on.layers[:-1]] == [l.name for l in off.layers]
+    assert [l.color for l in on.layers[:-1]] == [l.color for l in off.layers]
+    for a, b in zip(on.layers[:-1], off.layers):
+        assert len(a.subpaths) == len(b.subpaths)
+        assert all(np.array_equal(x.points, y.points) for x, y in zip(a.subpaths, b.subpaths))
+
+
+def test_outline_colour_is_the_first_palette_colour_nobody_uses():
+    doc = _outline_doc(disc_image(), levels=6)
+    used = [l.color for l in doc.layers[:-1]]
+    expected = next(c for c in LIGHTBURN_LAYERS.values() if c not in used)
+    assert doc.layers[-1].color == expected
+    assert len({l.color for l in doc.layers}) == len(doc.layers)
+
+
+def test_outline_layer_without_a_curves_setting_keeps_polylines():
+    p = prepared(disc_image())
+    s = BandSettings(levels=2, thresholds="even")
+    layer = outline_layer(threshold_contours(p, [0.5], s), p, s, (1, 2, 3))
+    assert layer.color == (1, 2, 3) and len(layer.subpaths) == 1
+    assert not layer.subpaths[0].curved and layer.subpaths[0].closed
+
+
+def test_outline_on_the_astronaut_is_every_contour_minus_the_page_edge():
+    p = prepared(_astronaut(), PPM)
+    s = ToneSettings(levels=6, curves=False, outline=True)
+    doc = trace_tones(p, s, layer_colors(5))
+    w, h = doc.width_mm, doc.height_mm
+    layer = doc.layers[-1]
+    assert len(doc.layers) == 6 and layer.name == "Outlines"
+    assert len({l.color for l in doc.layers}) == 6 and doc.problems() == []
+
+    # independent expectation: each threshold contour's length minus its page-edge parts
+    expected = 0.0
+    for subs in threshold_contours(p, doc.meta["thresholds"], s):
+        for sub in subs:
+            for a, b in zip(sub.points, np.roll(sub.points, -1, axis=0)):
+                on = ((abs(a[0]) < 1e-6 and abs(b[0]) < 1e-6) or (abs(a[0] - w) < 1e-6 and abs(b[0] - w) < 1e-6)
+                      or (abs(a[1]) < 1e-6 and abs(b[1]) < 1e-6) or (abs(a[1] - h) < 1e-6 and abs(b[1] - h) < 1e-6))
+                if not on:
+                    expected += float(np.hypot(*(b - a)))
+    assert expected > 500
+    assert sum(_stroke_length(sub) for sub in layer.subpaths) == pytest.approx(expected, rel=1e-6)
+    assert all(_on_edge_segments(sub, w, h) == 0 for sub in layer.subpaths)
+
+
+def test_outline_with_curves_stays_within_the_fitting_tolerance_of_the_polylines():
+    p = prepared(_astronaut(), PPM)
+    poly = trace_tones(p, ToneSettings(levels=6, curves=False, outline=True), layer_colors(5)).layers[-1]
+    curved = trace_tones(p, ToneSettings(levels=6, curves=True, outline=True), layer_colors(5)).layers[-1]
+    assert any(sub.curved for sub in curved.subpaths)
+    assert sum(sub.node_count for sub in curved.subpaths) < sum(sub.node_count for sub in poly.subpaths)
+    ppm, stroke = 20.0, 0.15
+    a = line_coverage(poly, 100.0, 100.0, ppm, stroke, 2) > 0.25
+    b = line_coverage(curved, 100.0, 100.0, ppm, stroke, 2) > 0.25
+    assert a.sum() > 1000
+    # every inked pixel of one render lies within the fitting tolerance (plus
+    # a pixel and a half of rasterising slack) of the other's ink
+    slack = 0.03 + 1.5 / ppm
+    assert (ndimage.distance_transform_edt(~a) / ppm)[b].max() <= slack
+    assert (ndimage.distance_transform_edt(~b) / ppm)[a].max() <= slack
+    assert (a ^ b).sum() / (a | b).sum() < 0.15

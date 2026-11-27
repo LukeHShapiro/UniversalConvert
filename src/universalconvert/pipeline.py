@@ -36,7 +36,15 @@ from .settings import (
     OutlineSettings,
     SettingsError,
 )
-from .tone import band_regions, band_tones, compute_thresholds, threshold_contours, trace_tones
+from .tone import (
+    band_regions,
+    band_tones,
+    compute_thresholds,
+    outline_color,
+    outline_layer,
+    threshold_contours,
+    trace_tones,
+)
 
 #: Largest working picture, in pixels, that engrave() will build.
 MAX_WORK_PIXELS = 150_000_000
@@ -127,6 +135,9 @@ def trace_hatch(prepared: Prepared, settings: HatchSettings, colors: Sequence[Co
     "spacing_mm": ..., "angle_deg": ..., "crosshatch": bool, "stacking": ...}.
     No "tone" key: hatch lines themselves are burned fully dark.
     Document.meta {"mode": "hatch", "thresholds": [...], "levels": N}.
+    When ``settings.outline`` is true, one more "line" Layer "Outlines" comes
+    last (tone.outline_layer, from the same contours) in a colour no hatch
+    layer uses, and Document.meta gains "outline": True.
     """
     thresholds = compute_thresholds(prepared.grey, settings)
     n = len(thresholds)
@@ -146,11 +157,15 @@ def trace_hatch(prepared: Prepared, settings: HatchSettings, colors: Sequence[Co
         layers.append(
             _hatch_layer(i, n, band, tones[band], params[band], settings.stacking, colors[i - 1], segs)
         )
+    meta = {"mode": "hatch", "thresholds": list(thresholds), "levels": n + 1}
+    if settings.outline:
+        layers.append(outline_layer(contours, prepared, settings, outline_color([l.color for l in layers])))
+        meta["outline"] = True
     return Document(
         width_mm=prepared.width_mm,
         height_mm=prepared.height_mm,
         layers=layers,
-        meta={"mode": "hatch", "thresholds": list(thresholds), "levels": n + 1},
+        meta=meta,
     )
 
 

@@ -444,6 +444,7 @@
     $('#e-steps-' + band.thresholds).checked = true;
     $('#e-stack').checked = band.stacking === 'cumulative';
     $('#e-sharp').checked = band.smoothing === 'edge';
+    $('#e-outline-regions').checked = !!band.outline;
     if (active !== $('#e-minfeat')) $('#e-minfeat').value = lenToField(band.min_feature_mm);
     $('#e-minfeat').max = lenToField(5);
     if (active !== $('#e-region')) $('#e-region').value = lenToField(s.regions.region_mm);
@@ -529,6 +530,7 @@
       var steps = document.querySelector('input[name="e-steps"]:checked');
       if (steps) band.thresholds = steps.value;
       band.smoothing = $('#e-sharp').checked ? 'edge' : 'blur';
+      band.outline = $('#e-outline-regions').checked;
       if (source === 'e-minfeat') {
         var mf = parseFloat($('#e-minfeat').value);
         if (mf >= 0) band.min_feature_mm = clamp(Math.round(mf * U() * 1000) / 1000, 0, 5);

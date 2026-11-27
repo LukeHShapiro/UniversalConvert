@@ -42,6 +42,7 @@ from scipy import ndimage
 from . import filters
 from .curves import fit_beziers_fast, polygon_area, simplify
 from .model import Color, Document, Layer, Subpath
+from .palette import LIGHTBURN_LAYERS
 from .prep import Prepared
 from .settings import BandSettings, ToneSettings
 
@@ -151,6 +152,14 @@ def _clean_loop(loop: np.ndarray, ppm: float, width_mm: float, height_mm: float)
 def _contours(
     prepared: Prepared, thresholds: Sequence[float], settings: BandSettings, curves: bool
 ) -> list[list[Subpath]]:
+    return _trace_contours(prepared, thresholds, settings, curves)[0]
+
+
+def _trace_contours(
+    prepared: Prepared, thresholds: Sequence[float], settings: BandSettings, curves: bool
+) -> tuple[list[list[Subpath]], list[list[Subpath]]]:
+    """:func:`_contours` plus the polylines the curves were fitted to (the same
+    objects when ``curves`` is off), for :func:`outline_layer`."""
     ppm = prepared.px_per_mm
     z = _smoothed_padded(prepared, settings)
     gen = contourpy.contour_generator(z=z, line_type=contourpy.LineType.Separate)
@@ -162,6 +171,7 @@ def _contours(
     poly_tol = tol * _POLY_SHARE if curves else tol
     fit_tol = tol - poly_tol
     out: list[list[Subpath]] = []
+    poly_out: list[list[Subpath]] = []
     for t in thresholds:
         polys: list[np.ndarray] = []
         for loop in gen.lines(float(t)):
@@ -185,7 +195,8 @@ def _contours(
         else:
             subs = [Subpath(p, closed=True, curved=False) for p in polys]
         out.append(subs)
-    return out
+        poly_out.append([Subpath(p, closed=True, curved=False) for p in polys] if curves else subs)
+    return out, poly_out
 
 
 def threshold_contours(prepared: Prepared, thresholds: Sequence[float], settings: BandSettings) -> list[list[Subpath]]:
@@ -240,6 +251,99 @@ def _xor_cancel(upper: list[Subpath], lower: list[Subpath]) -> list[Subpath]:
     return kept_upper + [s for i, s in enumerate(lower) if i not in drop_lower]
 
 
+_EDGE_EPS = 1e-6
+
+
+def _edge_sides(points: np.ndarray, width_mm: float, height_mm: float) -> np.ndarray:
+    """Per vertex, a bit set of the page sides it lies on: 1 left, 2 right,
+    4 top, 8 bottom."""
+    x, y = points[:, 0], points[:, 1]
+    return (
+        (np.abs(x) <= _EDGE_EPS).astype(np.uint8)
+        | ((np.abs(x - width_mm) <= _EDGE_EPS).astype(np.uint8) << 1)
+        | ((np.abs(y) <= _EDGE_EPS).astype(np.uint8) << 2)
+        | ((np.abs(y - height_mm) <= _EDGE_EPS).astype(np.uint8) << 3)
+    )
+
+
+def _strokes_off_the_edge(sub: Subpath, width_mm: float, height_mm: float) -> list[tuple[np.ndarray, bool]]:
+    """Cut one closed polyline into the strokes that are real region
+    boundaries: (vertices, closed) pairs. An edge of the polyline whose two ends
+    lie on the same page side runs along the page edge and is dropped."""
+    pts = sub.points
+    n = len(pts)
+    sides = _edge_sides(pts, width_mm, height_mm)
+    on_edge = (sides & np.roll(sides, -1)) != 0  # edge i joins vertex i and i + 1
+    if not on_edge.any():
+        return [(pts, True)]
+    if on_edge.all():
+        return []
+    first = int(np.flatnonzero(on_edge)[0])
+    out: list[tuple[np.ndarray, bool]] = []
+    run: list[int] = []
+    # Walk every edge once, starting just after a dropped one and ending on it,
+    # so each run of kept edges is closed off before the walk finishes.
+    for step in range(1, n + 1):
+        i = (first + step) % n
+        if on_edge[i]:
+            if run:
+                out.append((pts[run + [(run[-1] + 1) % n]], False))
+                run = []
+        else:
+            run.append(i)
+    return out
+
+
+def outline_layer(
+    contours: Sequence[Sequence[Subpath]],
+    prepared: Prepared,
+    settings: BandSettings,
+    color: Color,
+    name: str = "Outlines",
+) -> Layer:
+    """One "line" Layer drawing every region boundary once.
+
+    ``contours`` is what :func:`threshold_contours` returns: closed polylines,
+    one list per threshold. Each is the boundary between two neighbouring
+    bands (the last threshold's is the boundary with bare material), so the
+    layer simply holds all of them. The parts that run along the page edge are
+    where a region meets the picture's border, not a boundary: a contour that
+    touches the edge is cut into open strokes that stop at it, one lying wholly
+    on the edge adds nothing. With ``settings.curves`` on, the strokes are fitted
+    with curves.fit_beziers_fast at the tolerance trace_tones uses.
+    Meta {"kind": "outline"}.
+    """
+    w, h = prepared.width_mm, prepared.height_mm
+    closed_polys: list[np.ndarray] = []
+    open_polys: list[np.ndarray] = []
+    for subs in contours:
+        for sub in subs:
+            for pts, closed in _strokes_off_the_edge(sub.as_polyline(), w, h):
+                (closed_polys if closed else open_polys).append(pts)
+    tol = settings.simplify_mm * _BUDGET
+    if bool(getattr(settings, "curves", False)) and tol > 0:
+        fit_tol = max(tol - tol * _POLY_SHARE, 1e-6)
+        subpaths = fit_beziers_fast(closed_polys, fit_tol, closed=True)
+        subpaths += fit_beziers_fast(open_polys, fit_tol, closed=False)
+        for sub in subpaths:
+            np.clip(sub.points[:, 0], 0.0, w, out=sub.points[:, 0])
+            np.clip(sub.points[:, 1], 0.0, h, out=sub.points[:, 1])
+    else:
+        subpaths = [Subpath(p, closed=True, curved=False) for p in closed_polys]
+        subpaths += [Subpath(p, closed=False, curved=False) for p in open_polys]
+    return Layer(name=name, color=color, mode="line", subpaths=subpaths,
+                 meta={"kind": "outline"})
+
+
+def outline_color(used: Sequence[Color]) -> Color:
+    """The first colour of palette.LIGHTBURN_LAYERS that none of ``used`` has."""
+    taken = {tuple(c) for c in used}
+    for color in LIGHTBURN_LAYERS.values():
+        if tuple(color) not in taken:
+            return color
+    raise ValueError("no spare layer colour is left for the outlines")
+
+
 def trace_tones(prepared: Prepared, settings: ToneSettings, colors: Sequence[Color]) -> Document:
     """Tone-layer document: one "fill" Layer per engraved band.
 
@@ -259,7 +363,7 @@ def trace_tones(prepared: Prepared, settings: ToneSettings, colors: Sequence[Col
     n = len(thresholds)
     if len(colors) < n:
         raise ValueError(f"{n} layers need {n} colours, got {len(colors)}")
-    contours = _contours(prepared, thresholds, settings, curves=bool(settings.curves))
+    contours, polylines = _trace_contours(prepared, thresholds, settings, curves=bool(settings.curves))
     regions = band_regions(contours, settings.stacking)
     tones = band_tones(thresholds)
     layers: list[Layer] = []
@@ -275,9 +379,13 @@ def trace_tones(prepared: Prepared, settings: ToneSettings, colors: Sequence[Col
                 meta={"kind": "tone", "band": band, "tone": tone, "stacking": settings.stacking},
             )
         )
+    meta = {"mode": "tone", "thresholds": list(thresholds), "levels": n + 1}
+    if settings.outline:
+        layers.append(outline_layer(polylines, prepared, settings, outline_color([l.color for l in layers])))
+        meta["outline"] = True
     return Document(
         width_mm=prepared.width_mm,
         height_mm=prepared.height_mm,
         layers=layers,
-        meta={"mode": "tone", "thresholds": list(thresholds), "levels": n + 1},
+        meta=meta,
     )

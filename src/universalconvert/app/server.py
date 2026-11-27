@@ -549,7 +549,10 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
     getattr(settings, settings.mode).resolution = ppm
     # A line drawing's strokes are 0.1 mm wide, under a pixel at preview size,
     # so draw them about two pixels wide to read as lines.
+    # The lines around grey regions are drawn the same way, about 1.5 pixels wide.
     stroke_mm = max(0.1, 2.0 / ppm) if settings.mode == "lines" else 0.1
+    if settings.mode in ("tone", "hatch", "regions") and getattr(settings, settings.mode).outline:
+        stroke_mm = max(0.1, 1.5 / ppm)
 
     layers: list[dict] = []
     engine = engine_note = device = None

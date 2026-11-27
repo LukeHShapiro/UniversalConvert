@@ -108,6 +108,10 @@ class BandSettings:
     #: Strength of that simplification: detail smaller than about this is
     #: smoothed away. Larger = simpler shapes.
     smooth_mm: float = 0.25
+    #: Also draw a line around every grey region, on one extra layer of its
+    #: own (so it can have its own speed and power). Each boundary between two
+    #: regions is drawn once.
+    outline: bool = False
     #: Light and dark features narrower than this are removed, because a laser
     #: cannot engrave a sliver thinner than its own spot. 0 = keep everything.
     min_feature_mm: float = 0.3

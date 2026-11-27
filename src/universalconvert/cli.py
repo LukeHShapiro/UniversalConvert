@@ -10,7 +10,8 @@
         [--mode {tone,hatch,outline,lines,regions}] [--width LEN] [--height LEN]
         [--levels N] [--stacking {separate,cumulative}]
         [--thresholds {even,balanced,natural}] [--smoothing {blur,edge}]
-        [--min-feature LEN] [--local-contrast F] [--invert] [--centerline]
+        [--min-feature LEN] [--outline-regions] [--local-contrast F]
+        [--invert] [--centerline]
         [--detail F] [--line-engine {auto,classic,neural}] [--shadows F]
         [--region-size LEN] [--merge F]
         [--formats svg,dxf,pdf] [--split-layers] [--preview] [--no-sheet]
@@ -142,6 +143,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="how the picture is simplified: plain blur, or edge-keeping")
     e.add_argument("--min-feature", type=_length_or_zero, metavar="LEN",
                    help="remove features thinner than this, e.g. 0.3mm (0mm keeps everything)")
+    e.add_argument("--outline-regions", action="store_true",
+                   help="also draw a line around every grey region, on a layer of its own")
     e.add_argument("--local-contrast", type=float, metavar="F",
                    help="bring out detail in shadows and highlights, 0 (off) to 1")
     e.add_argument("--detail", type=float, metavar="F", help="lines mode: how many edges are drawn, 0 to 1")
@@ -261,6 +264,8 @@ def _apply_engrave_flags(settings: EngraveSettings, args) -> None:
             part.smoothing = args.smoothing
         if args.min_feature is not None:
             part.min_feature_mm = args.min_feature
+        if args.outline_regions:
+            part.outline = True
     if args.local_contrast is not None:
         settings.prep.local_contrast = args.local_contrast
     if args.detail is not None:

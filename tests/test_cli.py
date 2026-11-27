@@ -580,3 +580,28 @@ def test_engrave_local_contrast_and_feature_flags_change_the_output(capsys, pics
     assert a.read_bytes() != b.read_bytes() and a.read_bytes() != c.read_bytes()
     # a wider minimum feature can only remove detail
     assert read_svg(c).node_count < read_svg(a).node_count
+
+
+@pytest.mark.parametrize("mode", ["tone", "hatch", "regions"])
+def test_engrave_outline_regions_flag_adds_the_outlines_layer(capsys, pics, tmp_path, mode):
+    base = ["engrave", pics["png"], "--width", "40mm", "--mode", mode, "--levels", "4", "--formats", "svg"]
+    code, out, err = run(capsys, *base, "-o", tmp_path / "off")
+    assert code == 0 and err == "", err
+    off = read_svg(tmp_path / "off" / "cam.svg")
+    code, out, err = run(capsys, *base, "--outline-regions", "-o", tmp_path / "on")
+    assert code == 0 and err == "", err
+    on = read_svg(tmp_path / "on" / "cam.svg")
+    assert len(on.non_empty_layers()) == len(off.non_empty_layers()) + 1
+    assert on.non_empty_layers()[-1].mode == "line"
+    sheet = (tmp_path / "on" / "cam.layers.txt").read_text(encoding="utf-8")
+    assert "Outlines" in sheet and "Outlines" not in (tmp_path / "off" / "cam.layers.txt").read_text(encoding="utf-8")
+
+
+def test_engrave_outline_regions_flag_is_saved_in_the_preset_for_every_band_style(capsys, pics, tmp_path):
+    preset = tmp_path / "p.json"
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path, "--outline-regions",
+                         "--save-preset", preset)
+    assert code == 0, err
+    saved = EngraveSettings.load(preset)
+    assert saved.tone.outline and saved.hatch.outline and saved.regions.outline
+    assert not EngraveSettings().tone.outline

@@ -879,3 +879,78 @@ def test_lines_mode_resolution_and_size_limit(astronaut):
     s.prep.width_mm = 5000.0
     with pytest.raises(SettingsError, match="too large"):
         engrave(astronaut, s)
+
+
+# --------------------------------------------------------------------------
+# lines around the grey regions
+# --------------------------------------------------------------------------
+def _outlined(mode: str, **band) -> EngraveSettings:
+    s = _settings(mode, width_mm=40.0)
+    part = getattr(s, mode)
+    part.levels = 4
+    part.resolution = 6.0
+    part.outline = True
+    for key, value in band.items():
+        setattr(part, key, value)
+    return s
+
+
+@pytest.mark.parametrize("mode", ["tone", "hatch", "regions"])
+def test_outline_option_adds_one_last_line_layer_in_every_band_mode(camera, mode):
+    off = engrave(camera, _outlined_off(mode))
+    on = engrave(camera, _outlined(mode))
+    assert len(on.layers) == len(off.layers) + 1
+    assert [l.name for l in on.layers[:-1]] == [l.name for l in off.layers]
+    last = on.layers[-1]
+    assert last.name == "Outlines" and last.mode == "line" and last.subpaths
+    assert last.meta == {"kind": "outline"}
+    assert on.meta["outline"] is True and "outline" not in off.meta
+    assert on.meta["mode"] == mode
+    assert len({l.color for l in on.layers}) == len(on.layers)
+    assert on.problems() == []
+
+
+def _outlined_off(mode: str) -> EngraveSettings:
+    s = _settings(mode, width_mm=40.0)
+    part = getattr(s, mode)
+    part.levels = 4
+    part.resolution = 6.0
+    return s
+
+
+def test_hatch_outline_is_built_from_the_same_boundaries_as_the_fills(camera):
+    tone = engrave(camera, _outlined("tone", curves=False, smoothing="blur", smooth_mm=0.5,
+                                     min_area_mm2=0.5, min_feature_mm=0.0))
+    hatch = engrave(camera, _outlined("hatch", smoothing="blur", smooth_mm=0.5,
+                                      min_area_mm2=0.5, min_feature_mm=0.0))
+    assert _drawn_mm(hatch.layers[-1]) == pytest.approx(_drawn_mm(tone.layers[-1]), rel=1e-6)
+
+
+def test_outline_layer_is_listed_exported_and_rendered_dark(camera, tmp_path):
+    doc = engrave(camera, _outlined("tone"))
+    last = doc.layers[-1]
+    sheet = layer_sheet(doc)
+    row = next(line for line in sheet.splitlines() if "Outlines" in line)
+    assert " Line " in row and hex_color(last.color) in row
+    settings = ExportSettings(formats=["svg", "dxf", "pdf"], split_layers=True, preview_png=True)
+    files = export_document(doc, tmp_path, "o", settings)
+    names = {p.name for p in files}
+    number = len(doc.non_empty_layers())
+    assert f"o.layer{number:02d}.svg" in names
+    single = read_svg(tmp_path / f"o.layer{number:02d}.svg")
+    assert [l.mode for l in single.non_empty_layers()] == ["line"]
+    whole = read_svg(tmp_path / "o.svg")
+    assert any(l.color == last.color and l.mode == "line" for l in whole.layers)
+    assert read_dxf(tmp_path / "o.dxf").non_empty_layers()
+    # and in the simulation the line is dark where the fills are lighter
+    plain = engrave(camera, _outlined_off("tone"))
+    a = render_tone(doc, 10.0, stroke_mm=0.15)
+    b = render_tone(plain, 10.0, stroke_mm=0.15)
+    assert (a < 0.05).sum() > (b < 0.05).sum()
+    assert float(a.mean()) < float(b.mean())
+
+
+def test_outline_option_through_engrave_with_curves_off_gives_polylines(camera):
+    s = _outlined("tone", curves=False)
+    doc = engrave(camera, s)
+    assert not any(sub.curved for sub in doc.layers[-1].subpaths)

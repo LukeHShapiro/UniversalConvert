@@ -938,3 +938,55 @@ def test_page_offers_every_new_control_with_a_label():
         assert ref in ids, ref
     for m in ("tone", "hatch", "lines", "regions", "outline"):
         assert f'name="e-mode" value="{m}"' in html
+
+
+# --------------------------------------------------------------------------
+# lines around the grey areas
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["tone", "hatch", "regions"])
+def test_preview_shows_the_outlines_layer_and_draws_it(client, samples, mode):
+    def preview(outline):
+        settings = EngraveSettings().to_dict()
+        settings["mode"] = mode
+        settings["prep"]["width_mm"] = 60.0
+        for key in ("tone", "hatch", "regions"):
+            settings[key]["levels"] = 4
+        settings[mode]["outline"] = outline
+        return client.ok("POST", "/api/engrave/preview", {
+            "path": str(samples / "photo.jpg"), "settings": settings, "view": "colors", "max_px": 500})
+
+    off, on = preview(False), preview(True)
+    assert [l["name"] for l in on["layers"][:-1]] == [l["name"] for l in off["layers"]]
+    last = on["layers"][-1]
+    assert last["name"] == "Outlines" and last["mode"] == "line" and last["nodes"] > 0
+    assert last["color"] not in {l["color"] for l in on["layers"][:-1]}
+    img = png_info(on["image"]).convert("RGB")
+    colours = {"#{:02x}{:02x}{:02x}".format(*rgb) for _n, rgb in img.getcolors(1 << 20)}
+    assert last["color"] in colours          # the lines are visible in the preview
+
+
+def test_convert_batch_writes_the_outlines_layer_into_the_svg(client, samples, tmp_path):
+    from universalconvert.importers.svg_in import read_svg
+
+    out = tmp_path / "out"
+    jobs = [{"path": str(samples / "photo.jpg"), "target": "laser:tone",
+             "engrave": {"prep": {"width_mm": 30.0},
+                         "tone": {"levels": 4, "resolution": 6.0, "outline": True}}}]
+    item = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(out)})["batch"])["items"][0]
+    assert item["status"] == "done", item
+    doc = read_svg(out / "photo.svg")
+    layers = doc.non_empty_layers()
+    assert len(layers) == 4 and layers[-1].mode == "line"
+    assert len({l.color for l in layers}) == 4
+    sheet = (out / "photo.layers.txt").read_text(encoding="utf-8")
+    assert "Outlines" in sheet
+
+
+def test_the_window_offers_the_outline_checkbox_in_the_greys_group():
+    static = Path(srv.__file__).parent / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "app.js").read_text(encoding="utf-8")
+    grey_group = html.split('id="grp-bands"', 1)[1].split("</fieldset>", 1)[0]
+    assert 'id="e-outline-regions"' in grey_group and "Draw lines around the grey areas" in grey_group
+    assert "band.outline = $('#e-outline-regions').checked" in js
+    assert "$('#e-outline-regions').checked = !!band.outline" in js
