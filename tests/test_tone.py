@@ -15,6 +15,7 @@ from PIL import Image
 from scipy import ndimage
 from skimage import data
 
+from universalconvert import filters, tone as tone_module
 from universalconvert.curves import polygon_area
 from universalconvert.model import Document, Subpath
 from universalconvert.palette import layer_colors
@@ -24,6 +25,7 @@ from universalconvert.tone import (
     band_regions,
     band_tones,
     compute_thresholds,
+    smooth_grey,
     threshold_contours,
     trace_tones,
 )
@@ -79,9 +81,34 @@ def disc_image(n=200, r_px=60.0, cx=100.0, cy=100.0, inner=None) -> np.ndarray:
 
 def test_even_thresholds():
     for n in (2, 3, 6, 16):
-        t = compute_thresholds(np.zeros((2, 2)), BandSettings(levels=n))
+        t = compute_thresholds(np.zeros((2, 2)), BandSettings(levels=n, thresholds="even"))
         assert t == pytest.approx([k / n for k in range(1, n)])
         assert len(t) == n - 1
+
+
+def test_natural_is_the_default_and_uses_filters_natural_thresholds():
+    assert BandSettings().thresholds == "natural"
+    cam = data.camera()[::4, ::4].astype(np.float32) / 255
+    for n in (2, 4, 6):
+        t = compute_thresholds(cam, BandSettings(levels=n))
+        assert t == filters.natural_thresholds(cam, n)
+        assert len(t) == n - 1 and all(0 < v < 1 for v in t)
+
+
+def test_natural_thresholds_fall_between_flat_tones():
+    # Four well-separated flat tones with very unequal areas: the thresholds sit
+    # in the gaps between them, so each tone lands alone in a band.
+    img = np.empty((100, 100), dtype=np.float32)
+    img[:, :10], img[:, 10:30], img[:, 30:70], img[:, 70:] = 0.05, 0.3, 0.6, 0.95
+    t = compute_thresholds(img, BandSettings(levels=4, thresholds="natural"))
+    assert 0.05 < t[0] < 0.3 and 0.3 < t[1] < 0.6 and 0.6 < t[2] < 0.95
+    doc = trace_tones(prepared(img), ToneSettings(levels=4, smooth_mm=0.0, min_feature_mm=0.0, curves=False),
+                      layer_colors(3))
+    # every tone lands alone in its own band: band areas are the tone areas
+    # (a 100 px wide page is 10 mm, so a column of 10 px is 1 mm wide, 10 mm high)
+    areas = {l.meta["band"]: layer_area(l, doc) for l in doc.layers}
+    assert [round(areas[b]) for b in (0, 1, 2)] == [10, 20, 40]
+    assert 3 not in areas
 
 
 def test_explicit_thresholds_returned_as_given():
@@ -265,6 +292,97 @@ def test_threshold_modes_through_trace():
     assert max(shares[:3]) - min(shares[:3]) < 0.1
 
 
+# -- smoothing and the feature-width limit ---------------------------------
+
+
+def _noisy_step(seed=0, noise=0.05):
+    rng = np.random.default_rng(seed)
+    img = np.full((120, 160), 0.25, dtype=np.float64)
+    img[:, 80:] = 0.75
+    return np.clip(img + rng.normal(0, noise, img.shape), 0, 1).astype(np.float32)
+
+
+def _rise_px(profile):
+    """10-90 % rise width of a rising step, by linear interpolation."""
+    lo, hi = profile[:20].mean(), profile[-20:].mean()
+    u = (profile - lo) / (hi - lo)
+    x = np.arange(len(u))
+    return np.interp(0.9, u[60:100], x[60:100]) - np.interp(0.1, u[60:100], x[60:100])
+
+
+def test_smooth_grey_without_smoothing_or_feature_limit_is_the_picture_itself():
+    img = _noisy_step()
+    for mode in ("blur", "edge"):
+        s = BandSettings(smoothing=mode, smooth_mm=0.0, min_feature_mm=0.0)
+        assert np.array_equal(smooth_grey(prepared(img), s), img)
+
+
+def test_blur_smoothing_is_a_gaussian_of_sigma_smooth_mm():
+    img = _noisy_step()
+    s = BandSettings(smoothing="blur", smooth_mm=0.3, min_feature_mm=0.0)
+    want = ndimage.gaussian_filter(img, 0.3 * 10.0, mode="nearest")
+    assert np.allclose(smooth_grey(prepared(img, 10.0), s), want, atol=1e-6)
+
+
+def test_edge_smoothing_flattens_noise_but_keeps_the_edge_sharp():
+    img = _noisy_step()
+    p = prepared(img, 10.0)
+    edge = smooth_grey(p, BandSettings(smoothing="edge", smooth_mm=0.3, min_feature_mm=0.0))
+    blur = smooth_grey(p, BandSettings(smoothing="blur", smooth_mm=0.3, min_feature_mm=0.0))
+    # flat sides: much less noise than the input
+    assert edge[:, :60].std() < 0.5 * img[:, :60].std()
+    # rows averaged: the step is far sharper than a blur of the same size, and
+    # the 50 % crossing has not moved
+    e_rise, b_rise = _rise_px(edge.mean(axis=0)), _rise_px(blur.mean(axis=0))
+    # (edge smoothing ends with a 1.2 px finishing blur, chosen to keep node
+    # counts down, so the step is about 4 px wide; the plain blur's is about 7.7)
+    assert e_rise < 4.5 and e_rise < 0.6 * b_rise
+    x = np.arange(160)
+    cross = np.interp(0.5, (edge.mean(axis=0)[60:100] - 0.25) / 0.5, x[60:100])
+    assert abs(cross - 79.5) < 0.6
+
+
+def test_a_noisy_disc_traces_to_a_clean_circle_under_edge_smoothing():
+    rng = np.random.default_rng(3)
+    img = disc_image(r_px=60.0)
+    noisy = np.clip(0.25 + 0.5 * img + rng.normal(0, 0.06, img.shape), 0, 1).astype(np.float32)
+    doc = trace(noisy, 10.0, levels=2, thresholds=[0.5], curves=False, smoothing="edge", smooth_mm=0.3)
+    layer = doc.layers[0]
+    assert len(layer.subpaths) == 1
+    pts = layer.subpaths[0].points
+    radii = np.hypot(pts[:, 0] - 10.0, pts[:, 1] - 10.0)
+    assert radii.min() > 5.75 and radii.max() < 6.25
+    assert layer_area(layer, doc) == pytest.approx(np.pi * 36, rel=0.02)
+
+
+def test_min_feature_removes_thin_lines_and_gaps_but_keeps_wide_bars():
+    ppm = 10.0
+    img = np.ones((120, 200), dtype=np.float32)
+    img[:, 20:22] = 0.0  # a 0.2 mm dark line
+    img[:, 50:70] = 0.0  # a 2 mm dark bar
+    img[:, 100:140] = 0.0  # a dark block with a 0.2 mm light slit
+    img[:, 119:121] = 1.0
+    kw = dict(levels=2, thresholds=[0.5], curves=False, smooth_mm=0.0, min_area_mm2=0.0, simplify_mm=0.0)
+    off = trace(img, ppm, min_feature_mm=0.0, **kw)
+    on = trace(img, ppm, min_feature_mm=0.5, **kw)
+    cov_off, cov_on = coverage(off.layers[0], off, ppm), coverage(on.layers[0], on, ppm)
+    assert cov_off[60, 20] and not cov_on[60, 20]  # the line is gone
+    assert cov_on[60, 50] and cov_on[60, 69] and not cov_on[60, 48]  # the bar keeps its width
+    assert (cov_on[:, 50:70].sum(axis=1) == 20).all()
+    assert not cov_off[60, 119] and cov_on[60, 119]  # the slit is closed up
+    # a limit under 1.5 px does nothing at all
+    same = trace(img, ppm, min_feature_mm=0.1, **kw)
+    assert np.array_equal(coverage(same.layers[0], same, ppm), cov_off)
+
+
+def test_min_feature_is_monotone_so_bands_stay_nested():
+    cam = data.camera()[::2, ::2].astype(np.float32) / 255
+    s = BandSettings(smooth_mm=0.2, min_feature_mm=0.5)
+    a = smooth_grey(prepared(cam, 5.0), s)
+    b = smooth_grey(prepared(np.minimum(cam + 0.1, 1.0), 5.0), s)
+    assert (a <= b + 1e-5).all()
+
+
 # -- speck and pinhole removal, simplification -----------------------------
 
 
@@ -274,7 +392,7 @@ def test_min_area_removes_specks_and_pinholes():
     img[60:62, 60:62] = 1.0  # a 0.2 x 0.2 mm pinhole inside
     img[170:172, 170:172] = 0.0  # a 0.2 x 0.2 mm speck outside
     img[100:130, 100:130] = 1.0  # a big 3 mm hole stays
-    kw = dict(levels=2, curves=False, smooth_mm=0.0, simplify_mm=0.0)
+    kw = dict(levels=2, curves=False, smooth_mm=0.0, simplify_mm=0.0, min_feature_mm=0.0)
     keep = trace(img, 10.0, min_area_mm2=0.0, **kw).layers[0]
     assert len(keep.subpaths) == 4
     clean = trace(img, 10.0, min_area_mm2=0.15, **kw).layers[0]
@@ -308,7 +426,11 @@ def test_threshold_contours_are_clipped_closed_polylines_in_mm():
         for s in subs:
             assert s.closed and not s.curved and len(s.points) >= 3
             assert s.points.min() >= 0 and s.points[:, 0].max() <= p.width_mm and s.points[:, 1].max() <= p.height_mm
-            assert polygon_area(s.points) >= 0.15 - 1e-9
+            # min_area is judged on the traced loop; simplifying then moves each
+            # edge by at most the tolerance, which can shave a loop's area a little
+            tol = BandSettings().simplify_mm * 0.5
+            perimeter = np.hypot(*np.diff(np.vstack([s.points, s.points[:1]]), axis=0).T).sum()
+            assert polygon_area(s.points) >= 0.15 - perimeter * tol - 1e-9
     # more of the picture is darker than 0.6 than darker than 0.3
     assert sum(polygon_area(s.points) for s in out[1]) > sum(polygon_area(s.points) for s in out[0])
 
@@ -332,33 +454,42 @@ def test_band_regions_composition():
 PPM = 10.0
 
 
-@pytest.fixture(scope="module")
-def cam_grey():
-    cam = data.camera().astype(np.float32) / 255
-    return np.asarray(Image.fromarray(cam, "F").resize((1000, 1000), Image.LANCZOS)).clip(0, 1)
+def _astronaut():
+    ast = data.astronaut().astype(np.float64) @ np.array([0.2126, 0.7152, 0.0722]) / 255
+    return np.asarray(Image.fromarray(ast.astype(np.float32), "F").resize((1000, 1000), Image.LANCZOS)).clip(0, 1)
 
 
-@pytest.fixture(scope="module", params=[(False, "separate"), (False, "cumulative"), (True, "separate"), (True, "cumulative")],
-                ids=lambda p: f"{'curves' if p[0] else 'poly'}-{p[1]}")
-def cam_doc(request, cam_grey):
-    curves, stacking = request.param
+PHOTOS = {"camera": lambda: _camera(), "astronaut": lambda: _astronaut()}
+
+
+@pytest.fixture(scope="module", params=[(ph, c, st) for ph in PHOTOS for c in (False, True)
+                                        for st in ("separate", "cumulative")],
+                ids=lambda p: f"{p[0]}-{'curves' if p[1] else 'poly'}-{p[2]}")
+def cam_doc(request):
+    """A traced photograph under the DEFAULT band settings (edge smoothing,
+    natural thresholds, 0.3 mm feature limit)."""
+    photo, curves, stacking = request.param
+    grey = PHOTOS[photo]()
     s = ToneSettings(levels=6, curves=curves, stacking=stacking)
-    return trace_tones(prepared(cam_grey, PPM), s, layer_colors(5)), s
+    return trace_tones(prepared(grey, PPM), s, layer_colors(5)), s, grey
 
 
-def reference_masks(grey, doc, stacking, smooth_mm=0.25):
-    sm = ndimage.gaussian_filter(grey, smooth_mm * PPM, mode="nearest")
+def reference_masks(grey, doc, settings):
+    """Direct thresholding of the very picture that was traced (the processed
+    picture, from smooth_grey), with no contouring involved."""
+    sm = smooth_grey(prepared(grey, PPM), settings)
     th = doc.meta["thresholds"]
     out = {}
     for b, t in enumerate(th):
-        lower = (sm >= th[b - 1]) if (b > 0 and stacking == "separate") else True
+        lower = (sm >= th[b - 1]) if (b > 0 and settings.stacking == "separate") else True
         out[b] = lower & (sm < t)
     return out
 
 
-def test_camera_band_iou(cam_doc, cam_grey):
-    doc, s = cam_doc
-    refs = reference_masks(cam_grey, doc, s.stacking)
+def test_photo_band_iou_matches_direct_thresholding(cam_doc):
+    doc, s, grey = cam_doc
+    assert (s.smoothing, s.thresholds, s.min_feature_mm) == ("edge", "natural", 0.3)
+    refs = reference_masks(grey, doc, s)
     assert doc.problems() == []
     for layer in doc.layers:
         ref = refs[layer.meta["band"]]
@@ -369,8 +500,8 @@ def test_camera_band_iou(cam_doc, cam_grey):
         assert all(sub.closed for sub in layer.subpaths)
 
 
-def test_camera_separate_bands_neither_overlap_nor_gap(cam_doc):
-    doc, s = cam_doc
+def test_photo_separate_bands_neither_overlap_nor_gap(cam_doc):
+    doc, s, grey = cam_doc
     if s.stacking != "separate":
         pytest.skip("separate stacking only")
     covs = [coverage(l, doc, PPM) for l in doc.layers]
@@ -378,7 +509,7 @@ def test_camera_separate_bands_neither_overlap_nor_gap(cam_doc):
     assert total.max() <= 1, "two bands cover the same pixel"
     # union of the bands is exactly the region of the last threshold
     cdoc = ToneSettings(levels=6, curves=s.curves, stacking="cumulative")
-    only = trace_tones(prepared(_camera(), PPM), cdoc, layer_colors(5))
+    only = trace_tones(prepared(grey, PPM), cdoc, layer_colors(5))
     darkest_union = coverage(only.layers[0], only, PPM)  # cumulative layer of the lightest band
     assert np.array_equal(total.astype(bool), darkest_union)
 
@@ -388,8 +519,10 @@ def _camera():
     return np.asarray(Image.fromarray(cam, "F").resize((1000, 1000), Image.LANCZOS)).clip(0, 1)
 
 
+@pytest.mark.parametrize("photo", ["camera", "astronaut"])
 @pytest.mark.parametrize("curves", [False, True])
-def test_cumulative_and_separate_render_to_the_same_tone_image(cam_grey, curves):
+def test_cumulative_and_separate_render_to_the_same_tone_image(photo, curves):
+    cam_grey = PHOTOS[photo]()
     p = prepared(cam_grey, PPM)
     sep = trace_tones(p, ToneSettings(levels=6, curves=curves, stacking="separate"), layer_colors(5))
     cum = trace_tones(p, ToneSettings(levels=6, curves=curves, stacking="cumulative"), layer_colors(5))
@@ -406,27 +539,75 @@ def test_cumulative_and_separate_render_to_the_same_tone_image(cam_grey, curves)
     assert np.abs(a2 - b2).mean() < 0.01
 
 
-def test_bezier_matches_polyline_output_within_tolerance(cam_grey):
-    p = prepared(cam_grey, PPM)
+@pytest.mark.parametrize("photo", ["camera", "astronaut"])
+def test_curves_on_and_off_agree_within_tolerance(photo):
+    p = prepared(PHOTOS[photo](), PPM)
     poly = trace_tones(p, ToneSettings(levels=6, curves=False, stacking="cumulative"), layer_colors(5))
     bez = trace_tones(p, ToneSettings(levels=6, curves=True, stacking="cumulative"), layer_colors(5))
-    assert bez.node_count < poly.node_count
+    assert poly.meta["thresholds"] == bez.meta["thresholds"]
     for lp, lb in zip(poly.layers, bez.layers):
         a, b = coverage(lp, poly, PPM), coverage(lb, bez, PPM)
         assert (a & b).sum() / (a | b).sum() >= 0.97
         assert all(s.curved and s.closed for s in lb.subpaths)
+        assert len(lp.subpaths) == len(lb.subpaths)
         # no control point strays beyond the page
         for s in lb.subpaths:
             assert s.points.min() >= 0 and s.points[:, 0].max() <= bez.width_mm and s.points[:, 1].max() <= bez.height_mm
 
 
+def test_curves_cut_nodes_under_blur_and_never_add_many_under_edge_smoothing():
+    p = prepared(_camera(), PPM)
+    counts = {}
+    for smoothing in ("blur", "edge"):
+        for curves in (False, True):
+            s = ToneSettings(levels=6, curves=curves, smoothing=smoothing, stacking="cumulative")
+            counts[smoothing, curves] = trace_tones(p, s, layer_colors(5)).node_count
+    assert counts["blur", True] < 0.9 * counts["blur", False]
+    # edge smoothing leaves pixel-scale wiggles that curves cannot remove at the
+    # default 0.03 mm tolerance: curves are no better than polylines there, but
+    # must not be much worse.
+    assert counts["edge", True] <= 1.05 * counts["edge", False]
+
+
+def test_curves_are_fitted_once_per_threshold_in_one_batch(monkeypatch):
+    calls = []
+    real = tone_module.fit_beziers_fast
+
+    def spy(polylines, tolerance, closed, *a, **kw):
+        calls.append(len(polylines))
+        return real(polylines, tolerance, closed, *a, **kw)
+
+    monkeypatch.setattr(tone_module, "fit_beziers_fast", spy)
+    p = prepared(_camera()[::2, ::2], 5.0)
+    doc = trace_tones(p, ToneSettings(levels=5, curves=True, stacking="cumulative"), layer_colors(4))
+    assert len(calls) == 4 and all(c > 0 for c in calls)  # one batch per threshold
+    # cumulative layers hold exactly their own threshold's loops, so every loop
+    # was fitted once and none twice
+    assert calls == [len(l.subpaths) for l in sorted(doc.layers, key=lambda l: l.meta["band"])]
+
+
+def test_neighbouring_separate_bands_share_identical_geometry():
+    p = prepared(_astronaut()[::2, ::2], 5.0)
+    cum = trace_tones(p, ToneSettings(levels=5, curves=True, stacking="cumulative"), layer_colors(4))
+    sep = trace_tones(p, ToneSettings(levels=5, curves=True, stacking="separate"), layer_colors(4))
+    by_band = lambda d: {l.meta["band"]: [s.points.tobytes() for s in l.subpaths] for l in d.layers}
+    c, sp = by_band(cum), by_band(sep)
+    for k in range(4):
+        loops = set(c[k])
+        assert loops <= set(sp[k])  # band k's outer boundary
+        if k + 1 < 4:
+            assert loops <= set(sp[k + 1])  # the same loops, bounding band k+1 from inside
+        assert len(sp[k]) == len(c[k]) + (len(c[k - 1]) if k else 0)
+
+
 def test_astronaut_photograph_traces():
-    ast = data.astronaut().astype(np.float64) @ np.array([0.2126, 0.7152, 0.0722]) / 255
-    g = np.asarray(Image.fromarray(ast.astype(np.float32), "F").resize((400, 400), Image.LANCZOS)).clip(0, 1)
-    doc = trace(g, 8.0, levels=5, thresholds="balanced", stacking="separate")
+    g = _astronaut()[::2, ::2]
+    s = ToneSettings(levels=5, thresholds="balanced", stacking="separate")
+    p = prepared(g, 8.0)
+    doc = trace_tones(p, s, layer_colors(4))
     assert len(doc.layers) == 4 and doc.problems() == []
     assert sum(l.node_count for l in doc.layers) > 100
-    sm = ndimage.gaussian_filter(g, 0.25 * 8.0, mode="nearest")
+    sm = smooth_grey(p, s)
     t = doc.meta["thresholds"]
     for layer in doc.layers:
         b = layer.meta["band"]

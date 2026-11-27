@@ -8,9 +8,11 @@ import math
 import numpy as np
 import pytest
 from PIL import Image
+from scipy import ndimage
 from skimage import data
 
-from universalconvert.prep import Prepared, page_size_mm, prepare, to_grey
+from universalconvert import filters
+from universalconvert.prep import Prepared, page_size_mm, prepare, prepare_rgb, to_grey
 from universalconvert.settings import DEFAULT_WIDTH_MM, PrepSettings
 
 
@@ -298,3 +300,156 @@ def test_colour_photograph_uses_luma():
     assert p.grey.shape == (512, 512)
     luma = (ast.astype(np.float64) @ np.array([0.2126, 0.7152, 0.0722])) / 255
     assert p.grey.mean() == pytest.approx(luma.mean(), abs=0.01)
+
+
+# -- local contrast ------------------------------------------------------------
+
+
+def _dim_beside_bright() -> Image.Image:
+    """Left half: a dim, low-contrast texture. Right half: bright with strong detail."""
+    rng = np.random.default_rng(1)
+    img = np.empty((128, 256), dtype=np.float64)
+    img[:, :128] = 0.12 + 0.03 * rng.random((128, 128))
+    img[:, 128:] = 0.35 + 0.6 * rng.random((128, 128))
+    return grey_image(np.clip(img, 0, 1))
+
+
+def test_local_contrast_raises_detail_in_the_dim_region_and_zero_changes_nothing():
+    img = _dim_beside_bright()
+    base = prepare(img, plain(width_mm=256), 1.0).grey
+    off = prepare(img, plain(width_mm=256, local_contrast=0.0), 1.0).grey
+    assert np.array_equal(base, off)
+    on = prepare(img, plain(width_mm=256, local_contrast=1.0), 1.0).grey
+    assert on[:, :100].std() > 2.0 * base[:, :100].std()
+    half = prepare(img, plain(width_mm=256, local_contrast=0.5), 1.0).grey
+    assert base[:, :100].std() < half[:, :100].std() < on[:, :100].std()
+    assert 0.0 <= on.min() and on.max() <= 1.0 and on.dtype == np.float32
+
+
+def test_local_contrast_comes_after_auto_levels_and_before_brightness():
+    img = _dim_beside_bright()
+    stretched = prepare(img, PrepSettings(width_mm=256), 1.0).grey  # auto levels only
+    want = np.clip(filters.local_contrast(stretched, 0.7) + 0.15, 0, 1)
+    got = prepare(img, PrepSettings(width_mm=256, local_contrast=0.7, brightness=0.15), 1.0).grey
+    assert got == pytest.approx(want, abs=1e-5)
+    # had brightness gone first the result would differ visibly
+    wrong = filters.local_contrast(np.clip(stretched + 0.15, 0, 1), 0.7)
+    assert np.abs(got - wrong).max() > 0.02
+    # and auto levels really ran first: the stretched picture spans the range
+    assert stretched.min() == pytest.approx(0.0, abs=1e-6) and stretched.max() == pytest.approx(1.0, abs=1e-6)
+
+
+def test_local_contrast_on_a_photograph():
+    cam = Image.fromarray(data.camera())
+    base = prepare(cam, PrepSettings(width_mm=64), 4.0).grey
+    on = prepare(cam, PrepSettings(width_mm=64, local_contrast=1.0), 4.0).grey
+    assert on.shape == base.shape
+    # detail is lifted: the average local spread goes up
+    spread = lambda a: ndimage.generic_filter(a[::2, ::2], np.std, size=7).mean()
+    assert spread(on) > spread(base)
+
+
+# -- colour picture, aligned with the grey -----------------------------------------------
+
+
+def _to_grey_u8(rgb: np.ndarray) -> np.ndarray:
+    return to_grey(Image.fromarray(rgb, "RGB")).astype(np.float64)
+
+
+def _aligned(img: Image.Image, s: PrepSettings, ppm: float) -> float:
+    """Largest difference, in 8-bit grey levels, between prepare_rgb turned
+    into grey and prepare's grey."""
+    g = prepare(img, s, ppm).grey
+    rgb = prepare_rgb(img, s, ppm)
+    assert rgb.dtype == np.uint8 and rgb.shape == g.shape + (3,)
+    return float(np.abs(_to_grey_u8(rgb) - g).max() * 255.0)
+
+
+def _flat(**kw) -> PrepSettings:
+    """Every tonal adjustment off."""
+    return PrepSettings(auto_levels=False, **kw)
+
+
+@pytest.mark.parametrize("photo", ["astronaut", "camera"])
+@pytest.mark.parametrize(
+    "kw, ppm",
+    [
+        (dict(width_mm=40), 3.0),  # shrinking
+        (dict(width_mm=100), 10.0),  # enlarging
+        (dict(width_mm=60, height_mm=40, crop=(0.1, 0.2, 0.9, 0.8), rotate=90, flip_h=True), 5.0),
+        (dict(width_mm=30, height_mm=70, rotate=270, flip_v=True), 4.0),
+        (dict(width_mm=50, height_mm=50, rotate=180, flip_h=True, flip_v=True), 2.0),
+    ],
+)
+def test_prepare_rgb_matches_the_grey_picture_pixel_for_pixel(photo, kw, ppm):
+    img = Image.fromarray(data.astronaut() if photo == "astronaut" else np.dstack([data.camera()] * 3))
+    assert _aligned(img, _flat(**kw), ppm) <= 2.0
+
+
+def test_prepare_rgb_hard_coloured_edges_stay_aligned():
+    # saturated red / blue: resampling overshoots here, which per-channel
+    # clipping would turn into a grey mismatch of several levels
+    a = np.zeros((40, 40, 3), np.uint8)
+    a[:, :20] = (255, 0, 0)
+    a[:, 20:] = (0, 0, 255)
+    for width, ppm in ((10, 1.0), (40, 0.5), (100, 1.0)):
+        assert _aligned(Image.fromarray(a), _flat(width_mm=width), ppm) <= 2.0
+
+
+def test_prepare_rgb_ignores_every_tonal_adjustment():
+    img = Image.fromarray(data.astronaut()).resize((120, 100))
+    base = prepare_rgb(img, _flat(width_mm=60), 2.0)
+    for kw in (dict(brightness=0.3), dict(contrast=0.5), dict(gamma=2.0), dict(sharpen=1.0),
+               dict(local_contrast=1.0), dict(invert=True), dict(auto_levels=True)):
+        s = PrepSettings(width_mm=60, **{"auto_levels": False, **kw})
+        assert np.array_equal(prepare_rgb(img, s, 2.0), base), kw
+
+
+def test_prepare_rgb_keeps_colour_and_follows_crop_rotation_and_flips():
+    q = np.zeros((20, 20, 3), np.uint8)
+    q[:10, :10] = (255, 0, 0)  # top-left red
+    q[:10, 10:] = (0, 255, 0)  # top-right green
+    q[10:, :10] = (0, 0, 255)  # bottom-left blue
+    q[10:, 10:] = (255, 255, 0)  # bottom-right yellow
+    img = Image.fromarray(q)
+    corner = lambda a: [tuple(int(v) for v in a[y, x]) for y, x in ((2, 2), (2, -3), (-3, 2), (-3, -3))]
+    red, green, blue, yellow = (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)
+    assert corner(prepare_rgb(img, _flat(width_mm=20), 1.0)) == [red, green, blue, yellow]
+    # clockwise quarter turn: top-left goes to top-right, bottom-left to top-left
+    assert corner(prepare_rgb(img, _flat(width_mm=20, rotate=90), 1.0)) == [blue, red, yellow, green]
+    assert corner(prepare_rgb(img, _flat(width_mm=20, flip_h=True), 1.0)) == [green, red, yellow, blue]
+    assert corner(prepare_rgb(img, _flat(width_mm=20, flip_v=True), 1.0)) == [blue, yellow, red, green]
+    # crop to the right half, then a pixel is the colour it was
+    right = prepare_rgb(img, _flat(width_mm=10, crop=(0.5, 0.0, 1.0, 1.0)), 1.0)
+    assert right.shape == (20, 10, 3)
+    assert tuple(int(v) for v in right[2, 2]) == green and tuple(int(v) for v in right[-3, 2]) == yellow
+
+
+def test_prepare_rgb_pads_a_forced_page_with_white_and_composites_transparency():
+    img = Image.new("RGB", (40, 20), (200, 0, 0))
+    rgb = prepare_rgb(img, _flat(width_mm=40, height_mm=40), 1.0)
+    assert rgb.shape == (40, 40, 3)
+    assert (rgb[:10] == 255).all() and (rgb[30:] == 255).all() and (rgb[10:30] == (200, 0, 0)).all()
+    assert _aligned(img, _flat(width_mm=40, height_mm=40), 1.0) <= 1.0
+    # transparent pixels take the background colour, white margins stay white
+    clear = Image.new("RGBA", (4, 4), (255, 0, 0, 0))
+    out = prepare_rgb(clear, _flat(width_mm=8, height_mm=4, background=(10, 20, 30)), 1.0)
+    assert out.shape == (4, 8, 3)
+    assert (out[:, 2:6] == (10, 20, 30)).all() and (out[:, :2] == 255).all() and (out[:, 6:] == 255).all()
+    half = Image.new("RGBA", (4, 4), (255, 0, 0, 128))
+    h = prepare_rgb(half, _flat(width_mm=4, background=(0, 200, 0)), 1.0)
+    assert abs(int(h[0, 0, 0]) - 128) <= 1 and abs(int(h[0, 0, 1]) - 100) <= 1 and h[0, 0, 2] == 0
+    assert _aligned(half, _flat(width_mm=4, background=(0, 200, 0)), 1.0) <= 1.0
+
+
+def test_prepare_rgb_of_greyscale_sources_has_equal_channels():
+    ramp = grey_image(RAMP)
+    rgb = prepare_rgb(ramp, _flat(width_mm=6), 1.0)
+    assert rgb.shape == (3, 6, 3)
+    assert (rgb[..., 0] == rgb[..., 1]).all() and (rgb[..., 1] == rgb[..., 2]).all()
+    assert rgb[0, :, 0].tolist() == [0, 51, 102, 153, 204, 255]
+    deep = Image.fromarray((np.arange(12, dtype=np.uint16).reshape(3, 4) * 5000))
+    out = prepare_rgb(deep, _flat(width_mm=4), 1.0)
+    assert (out[..., 0] == out[..., 2]).all() and out[0, 1, 0] == round(5000 / 65535 * 255)
+    with pytest.raises(ValueError):
+        prepare_rgb(ramp, _flat(width_mm=6), 0.0)

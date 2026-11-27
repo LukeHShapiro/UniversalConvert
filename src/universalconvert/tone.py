@@ -18,6 +18,11 @@ Under the even-odd rule (see model.py):
   cumulative stacking: layer k = contours(t_{k+1}) alone, i.e. everything at
                        least as dark as band k
 
+Smoothing (see :func:`smooth_grey`): "blur" is a Gaussian of sigma smooth_mm;
+"edge" is filters.edge_preserving_smooth followed by a light Gaussian (0.6 px)
+so iso-contours stay sub-pixel smooth. Then, when min_feature_mm is at least
+1.5 px wide, filters.limit_feature_width removes slivers a laser cannot cut.
+
 Implementation notes. The image is smoothed with edge replication, then padded
 by two pixels: first a copy of the edge pixels, then white. A dark region that
 touches the page edge therefore continues one pixel beyond the page, and its
@@ -34,7 +39,8 @@ import contourpy
 import numpy as np
 from scipy import ndimage
 
-from .curves import fit_bezier, polygon_area, simplify
+from . import filters
+from .curves import fit_beziers_fast, polygon_area, simplify
 from .model import Color, Document, Layer, Subpath
 from .prep import Prepared
 from .settings import BandSettings, ToneSettings
@@ -53,6 +59,8 @@ def compute_thresholds(grey: np.ndarray, settings: BandSettings) -> list[float]:
     "even": k / levels for k = 1..levels-1.
     "balanced": quantiles of the image at k / levels, nudged so they stay
     strictly ascending and at least 0.01 apart even on a flat image.
+    "natural": filters.natural_thresholds, the splits that best separate this
+    picture's own tones.
     A list: returned as given.
     """
     n = settings.levels
@@ -61,6 +69,8 @@ def compute_thresholds(grey: np.ndarray, settings: BandSettings) -> list[float]:
         return [float(v) for v in spec]
     if spec == "even":
         return [k / n for k in range(1, n)]
+    if spec == "natural":
+        return filters.natural_thresholds(grey, n)
     if spec != "balanced":
         raise ValueError(f"unknown threshold mode {spec!r}")
     q = np.quantile(np.asarray(grey, dtype=np.float64), [k / n for k in range(1, n)])
@@ -83,10 +93,41 @@ def band_tones(thresholds: Sequence[float]) -> list[float]:
     return [t[0] / 2.0] + [(a + b) / 2.0 for a, b in zip(t[:-1], t[1:])]
 
 
-def _smoothed_padded(prepared: Prepared, sigma_px: float) -> np.ndarray:
+#: Gaussian sigma, in pixels, applied after edge-preserving smoothing so that
+#: iso-contours of the result stay smooth at sub-pixel level.
+# Chosen by looking at traced portraits: 0.6 px left pixel-scale wiggles that
+# cost about 65 % more nodes than plain blur, 2.0 px threw away the sharper
+# facial detail edge-keeping smoothing is for, 1.2 px keeps the detail for
+# about 30 % more nodes.
+_EDGE_FINISH_SIGMA_PX = 1.2
+#: Feature widths below this many pixels are not worth a morphological pass.
+_MIN_FEATURE_PX = 1.5
+
+
+def smooth_grey(prepared: Prepared, settings: BandSettings) -> np.ndarray:
+    """The picture that is actually thresholded: ``prepared.grey`` simplified
+    as ``settings.smoothing`` says ("blur": Gaussian of sigma ``smooth_mm``;
+    "edge": filters.edge_preserving_smooth at radius ``smooth_mm`` then a 0.6 px
+    Gaussian), then, when ``min_feature_mm`` is at least 1.5 px wide,
+    filters.limit_feature_width. ``smooth_mm`` 0 with ``min_feature_mm`` 0
+    returns the picture unchanged. Float32, same shape."""
+    ppm = prepared.px_per_mm
     grey = np.asarray(prepared.grey, dtype=np.float32)
+    sigma_px = settings.smooth_mm * ppm
     if sigma_px > 0:
-        grey = ndimage.gaussian_filter(grey, sigma_px, mode="nearest")
+        if settings.smoothing == "edge":
+            grey = filters.edge_preserving_smooth(grey, sigma_px)
+            grey = ndimage.gaussian_filter(grey, _EDGE_FINISH_SIGMA_PX, mode="nearest")
+        else:
+            grey = ndimage.gaussian_filter(grey, sigma_px, mode="nearest")
+    width_px = settings.min_feature_mm * ppm
+    if width_px >= _MIN_FEATURE_PX:
+        grey = filters.limit_feature_width(grey, width_px)
+    return grey
+
+
+def _smoothed_padded(prepared: Prepared, settings: BandSettings) -> np.ndarray:
+    grey = smooth_grey(prepared, settings)
     grey = np.pad(grey, 1, mode="edge")
     return np.pad(grey, 1, mode="constant", constant_values=1.0)
 
@@ -111,7 +152,7 @@ def _contours(
     prepared: Prepared, thresholds: Sequence[float], settings: BandSettings, curves: bool
 ) -> list[list[Subpath]]:
     ppm = prepared.px_per_mm
-    z = _smoothed_padded(prepared, settings.smooth_mm * ppm)
+    z = _smoothed_padded(prepared, settings)
     gen = contourpy.contour_generator(z=z, line_type=contourpy.LineType.Separate)
     # Spend only part of the allowance: the tolerance is a ceiling on any single
     # edge's movement, and thin bands (two edges close together) are sensitive
@@ -122,7 +163,7 @@ def _contours(
     fit_tol = tol - poly_tol
     out: list[list[Subpath]] = []
     for t in thresholds:
-        subs: list[Subpath] = []
+        polys: list[np.ndarray] = []
         for loop in gen.lines(float(t)):
             p = _clean_loop(np.asarray(loop, dtype=np.float64), ppm, prepared.width_mm, prepared.height_mm)
             if p is None:
@@ -133,13 +174,16 @@ def _contours(
             p = simplify(p, poly_tol, closed=True)
             if len(p) < 3:
                 continue
-            if curves:
-                sub = fit_bezier(p, max(fit_tol, 1e-6), closed=True)
+            polys.append(p)
+        if curves:
+            # One batch per threshold: every contour of this threshold is
+            # fitted exactly once, so the bands on either side share it.
+            subs = fit_beziers_fast(polys, max(fit_tol, 1e-6), closed=True)
+            for sub in subs:
                 np.clip(sub.points[:, 0], 0.0, prepared.width_mm, out=sub.points[:, 0])
                 np.clip(sub.points[:, 1], 0.0, prepared.height_mm, out=sub.points[:, 1])
-                subs.append(sub)
-            else:
-                subs.append(Subpath(p, closed=True, curved=False))
+        else:
+            subs = [Subpath(p, closed=True, curved=False) for p in polys]
         out.append(subs)
     return out
 
@@ -148,7 +192,7 @@ def threshold_contours(prepared: Prepared, thresholds: Sequence[float], settings
     """For each threshold, the closed polyline Subpaths (millimetres, page
     coordinates) bounding {smoothed grey < threshold}.
 
-    Smoothing is a Gaussian of sigma ``settings.smooth_mm``. Contours whose
+    The picture is first simplified by :func:`smooth_grey`. Contours whose
     enclosed area is below ``settings.min_area_mm2`` are dropped (this removes
     specks and pinholes alike, since a hole is just another contour). Each
     contour is simplified to within ``settings.simplify_mm`` and must keep at
@@ -203,7 +247,7 @@ def trace_tones(prepared: Prepared, settings: ToneSettings, colors: Sequence[Col
     given in that same order (see palette.layer_colors). Bands with no
     geometry still get an (empty) layer, so layer k always means band k.
     When ``settings.curves`` is true each contour is converted with
-    curves.fit_bezier, fitted once per threshold so shared boundaries stay
+    curves.fit_beziers_fast, fitted in one batch per threshold so shared boundaries stay
     identical.
 
     Each layer: name "Tone {i} of {n} - {p}% dark" (i = 1 for the lightest

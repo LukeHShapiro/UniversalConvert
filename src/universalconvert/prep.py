@@ -1,9 +1,11 @@
 """Turn a picture into the greyscale array that gets traced.
 
 Order of operations in :func:`prepare`: crop, rotate, flips, greyscale
-conversion, resampling to the working resolution, auto levels, brightness,
-contrast, gamma, sharpening, inversion. Every adjustment is clipped back to
-[0, 1] as it is applied, so a later step always sees a valid tone.
+conversion, resampling to the working resolution, auto levels, local
+contrast, brightness, contrast, gamma, sharpening, inversion. Every
+adjustment is clipped back to [0, 1] as it is applied, so a later step always
+sees a valid tone. :func:`prepare_rgb` gives the same picture in colour,
+aligned pixel for pixel, with no tonal adjustment.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from . import filters
 from .settings import DEFAULT_WIDTH_MM, PrepSettings
 
 _LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float64)
@@ -108,7 +111,7 @@ def page_size_mm(
     return float(DEFAULT_WIDTH_MM), float(DEFAULT_WIDTH_MM) * ch / cw
 
 
-def _resample(grey: np.ndarray, width: int, height: int) -> np.ndarray:
+def _resample(grey: np.ndarray, width: int, height: int, clip: bool = True) -> np.ndarray:
     h, w = grey.shape
     if (w, h) == (width, height):
         return grey
@@ -116,27 +119,11 @@ def _resample(grey: np.ndarray, width: int, height: int) -> np.ndarray:
     method = Image.LANCZOS if shrinking else Image.BICUBIC
     img = Image.fromarray(np.ascontiguousarray(grey, dtype=np.float32), "F")
     out = np.asarray(img.resize((width, height), method), dtype=np.float32)
-    return np.clip(out, 0.0, 1.0)
+    return np.clip(out, 0.0, 1.0) if clip else out
 
 
-def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Prepared:
-    """Apply, in this order: crop, rotate, flips, greyscale conversion,
-    resampling to ``px_per_mm`` (antialiased when shrinking), auto levels,
-    brightness, contrast, gamma, sharpening, inversion.
-
-    Definitions, with v in [0, 1]:
-      auto levels: stretch the 1st..99th percentile to 0..1 (no-op on a flat image)
-      brightness b: v + b
-      contrast c:   (v - 0.5) * tan((c + 1) * pi / 4) + 0.5   (c = 0 leaves v unchanged)
-      gamma g:      v ** (1 / g)
-      invert:       1 - v
-    The result is clipped to [0, 1]. ``settings`` is assumed validated.
-
-    Sharpening is an unsharp mask, v + 2 * s * (v - blur(v)), with a 1 px
-    Gaussian.
-    """
-    if not px_per_mm > 0:
-        raise ValueError(f"px_per_mm must be positive, got {px_per_mm}")
+def _orient(image: Image.Image, settings: PrepSettings) -> Image.Image:
+    """Crop, rotate and flip, in that order."""
     w0, h0 = image.size
     box = _crop_box(w0, h0, settings)
     if box != (0, 0, w0, h0):
@@ -151,18 +138,49 @@ def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Pre
         image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     if settings.flip_v:
         image = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    return image
 
-    iw, ih = image.size
+
+def _layout(
+    w0: int, h0: int, oriented: tuple[int, int], settings: PrepSettings, px_per_mm: float
+) -> tuple[float, float, int, int, int, int]:
+    """(page_w_mm, page_h_mm, page_w_px, page_h_px, pic_w_px, pic_h_px) for a
+    picture of ``w0`` x ``h0`` px, whose cropped and rotated size is ``oriented``."""
+    iw, ih = oriented
     wmm, hmm = page_size_mm(w0, h0, settings)
     page_w = max(1, int(round(wmm * px_per_mm)))
     page_h = max(1, int(round(hmm * px_per_mm)))
-    forced = settings.width_mm is not None and settings.height_mm is not None
-    if forced:
+    if settings.width_mm is not None and settings.height_mm is not None:
         s = min(page_w / iw, page_h / ih)
         pic_w = min(page_w, max(1, int(round(iw * s))))
         pic_h = min(page_h, max(1, int(round(ih * s))))
     else:
         pic_w, pic_h = page_w, page_h
+    return wmm, hmm, page_w, page_h, pic_w, pic_h
+
+
+def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Prepared:
+    """Apply, in this order: crop, rotate, flips, greyscale conversion,
+    resampling to ``px_per_mm`` (antialiased when shrinking), auto levels,
+    local contrast, brightness, contrast, gamma, sharpening, inversion.
+
+    Definitions, with v in [0, 1]:
+      auto levels: stretch the 1st..99th percentile to 0..1 (no-op on a flat image)
+      local contrast: filters.local_contrast with strength ``settings.local_contrast``
+      brightness b: v + b
+      contrast c:   (v - 0.5) * tan((c + 1) * pi / 4) + 0.5   (c = 0 leaves v unchanged)
+      gamma g:      v ** (1 / g)
+      invert:       1 - v
+    The result is clipped to [0, 1]. ``settings`` is assumed validated.
+
+    Sharpening is an unsharp mask, v + 2 * s * (v - blur(v)), with a 1 px
+    Gaussian.
+    """
+    if not px_per_mm > 0:
+        raise ValueError(f"px_per_mm must be positive, got {px_per_mm}")
+    w0, h0 = image.size
+    image = _orient(image, settings)
+    wmm, hmm, page_w, page_h, pic_w, pic_h = _layout(w0, h0, image.size, settings, px_per_mm)
 
     grey = to_grey(image, settings.background)
     v = _resample(grey, pic_w, pic_h).astype(np.float64)
@@ -171,6 +189,8 @@ def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Pre
         lo, hi = np.percentile(v, [1.0, 99.0])
         if hi - lo > 1e-6:
             v = np.clip((v - lo) / (hi - lo), 0.0, 1.0)
+    if settings.local_contrast > 0:
+        v = filters.local_contrast(v, settings.local_contrast).astype(np.float64)
     if settings.brightness:
         v = np.clip(v + settings.brightness, 0.0, 1.0)
     if settings.contrast:
@@ -193,3 +213,53 @@ def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Pre
         y0 = (page_h - pic_h) // 2
         out[y0 : y0 + pic_h, x0 : x0 + pic_w] = v
     return Prepared(grey=out, width_mm=wmm, height_mm=hmm, px_per_mm=float(px_per_mm))
+
+
+def _to_uint8_keeping_luma(rgb: np.ndarray) -> np.ndarray:
+    """Resampling overshoots at hard edges, so some channels leave [0, 1].
+    Clipping each channel on its own would change the pixel's luma, and with it
+    the alignment with the clipped greyscale picture. Instead the pixel is
+    pulled towards its own grey just far enough to fit, which keeps the luma
+    (to within one grey level) and changes the colour only where it overshot."""
+    y = rgb @ _LUMA
+    yc = np.clip(y, 0.0, 1.0)
+    d = rgb - y[..., None]  # colour offset, zero luma
+    with np.errstate(divide="ignore", invalid="ignore"):
+        room = np.where(d > 0, (1.0 - yc[..., None]) / d, np.where(d < 0, -yc[..., None] / d, np.inf))
+    k = np.clip(room.min(axis=2), 0.0, 1.0)
+    out = yc[..., None] + k[..., None] * d
+    return np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
+
+
+def prepare_rgb(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> np.ndarray:
+    """The picture in colour, uint8 (height, width, 3), aligned pixel for pixel
+    with ``prepare(image, settings, px_per_mm).grey``: the same crop, rotation,
+    flips, resampling and placement on the page (bare white where a forced page
+    size leaves margins), with transparency composited onto
+    ``settings.background``. Where resampling overshoots a hard edge, the pixel
+    is desaturated just enough to fit, so its luma still matches the grey. No tonal adjustment is applied (no auto levels,
+    brightness, contrast, gamma, sharpening, local contrast or inversion).
+    A greyscale source gives three equal channels."""
+    if not px_per_mm > 0:
+        raise ValueError(f"px_per_mm must be positive, got {px_per_mm}")
+    w0, h0 = image.size
+    image = _orient(image, settings)
+    _, _, page_w, page_h, pic_w, pic_h = _layout(w0, h0, image.size, settings, px_per_mm)
+
+    if image.mode in ("I;16", "I;16L", "I;16B", "I;16N", "I", "F"):
+        g = to_grey(image, settings.background).astype(np.float64)
+        rgb = np.repeat(g[..., None], 3, axis=2)
+    else:
+        rgba = _rgba_array(image)
+        alpha = rgba[..., 3:4]
+        bg = np.asarray(settings.background, dtype=np.float64).reshape(1, 1, 3) / 255.0
+        rgb = rgba[..., :3] * alpha + bg * (1.0 - alpha)
+    channels = [_resample(rgb[..., c].astype(np.float32), pic_w, pic_h, clip=False) for c in range(3)]
+    pic = _to_uint8_keeping_luma(np.stack(channels, axis=2).astype(np.float64))
+    if (pic_w, pic_h) == (page_w, page_h):
+        return pic
+    out = np.full((page_h, page_w, 3), 255, dtype=np.uint8)
+    x0 = (page_w - pic_w) // 2
+    y0 = (page_h - pic_h) // 2
+    out[y0 : y0 + pic_h, x0 : x0 + pic_w] = pic
+    return out

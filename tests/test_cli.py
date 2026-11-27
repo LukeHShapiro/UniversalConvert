@@ -441,3 +441,142 @@ def test_help_exits_zero(capsys):
         main(["--help"])
     assert e.value.code == 0
     assert "engrave" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# the newer flags: smoothing, feature limit, local contrast, lines, regions
+# --------------------------------------------------------------------------
+def test_new_flags_reach_the_settings(capsys, pics, tmp_path):
+    preset = tmp_path / "p.json"
+    code, out, err = run(
+        capsys, "engrave", pics["png"], "--width", "20mm", "-o", tmp_path / "o", "--no-sheet",
+        "--mode", "regions", "--levels", "4", "--stacking", "cumulative", "--thresholds", "natural",
+        "--smoothing", "blur", "--min-feature", "0.5mm", "--local-contrast", "0.4",
+        "--detail", "0.7", "--line-engine", "classic", "--shadows", "0.2",
+        "--region-size", "2mm", "--merge", "0.3", "--save-preset", preset,
+    )
+    assert code == 0, err
+    s = EngraveSettings.load(preset)
+    assert s.mode == "regions"
+    assert s.prep.local_contrast == pytest.approx(0.4)
+    assert (s.lines.detail, s.lines.engine, s.lines.shadows) == (0.7, "classic", 0.2)
+    assert (s.regions.region_mm, s.regions.merge) == (pytest.approx(2.0), 0.3)
+    # the band flags go to every band-based mode
+    for part in (s.tone, s.hatch, s.regions):
+        assert part.levels == 4 and part.stacking == "cumulative" and part.thresholds == "natural"
+        assert part.smoothing == "blur" and part.min_feature_mm == pytest.approx(0.5)
+
+
+def test_new_flag_units_and_zero(capsys, pics, tmp_path):
+    preset = tmp_path / "p.json"
+    for text, mm in (("0.2cm", 2.0), ("0mm", 0.0), ("0.01in", 0.254)):
+        code, out, err = run(capsys, "engrave", pics["png"], "-o", tmp_path / "o", "--no-sheet", "--min-feature",
+                             text, "--width", "10mm", "--levels", "2", "--save-preset", preset)
+        assert code == 0, err
+        assert EngraveSettings.load(preset).tone.min_feature_mm == pytest.approx(mm)
+
+
+@pytest.mark.parametrize("flag", ["--min-feature", "--region-size"])
+def test_new_length_flags_need_units(capsys, pics, tmp_path, flag):
+    with pytest.raises(SystemExit) as e:
+        main(["engrave", str(pics["png"]), flag, "0.3", "-o", str(tmp_path)])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "no unit" in err and "add one" in err and flag in err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("argv", [
+    ["--min-feature", "-1mm"], ["--min-feature", "abc"], ["--region-size", "0mm"], ["--region-size", "-2mm"],
+    ["--smoothing", "gauss"], ["--thresholds", "magic"], ["--line-engine", "quantum"], ["--mode", "paint"],
+    ["--local-contrast", "lots"],
+])
+def test_new_flag_garbage_is_a_usage_error(capsys, pics, tmp_path, argv):
+    with pytest.raises(SystemExit) as e:
+        main(["engrave", str(pics["png"]), "-o", str(tmp_path), *argv])
+    assert e.value.code == 2
+    assert argv[0] in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("argv, word", [
+    (["--local-contrast", "1.5"], "local_contrast"),
+    (["--detail", "-0.1"], "detail"),
+    (["--shadows", "1"], "shadows"),
+    (["--merge", "2"], "merge"),
+    (["--min-feature", "9mm"], "min_feature_mm"),
+    (["--region-size", "0.05mm"], "region_mm"),
+])
+def test_new_flags_out_of_range_name_the_setting(capsys, pics, tmp_path, argv, word):
+    code, out, err = run(capsys, "engrave", pics["png"], "-o", tmp_path, *argv)
+    assert code == 1 and word in err and out == "" and list(tmp_path.iterdir()) == []
+
+
+def test_default_preset_carries_the_new_defaults(capsys, pics, tmp_path):
+    preset = tmp_path / "p.json"
+    code, _, err = run(capsys, "engrave", pics["png"], "-o", tmp_path / "o", "--width", "10mm", "--levels", "2",
+                       "--save-preset", preset)
+    assert code == 0, err
+    s = EngraveSettings.load(preset)
+    assert (s.tone.smoothing, s.tone.thresholds, s.tone.min_feature_mm) == ("edge", "natural", 0.3)
+    assert (s.lines.engine, s.lines.two_layers, s.regions.region_mm) == ("auto", True, 1.5)
+
+
+def test_thresholds_even_flag_changes_the_tones_in_the_sheet(capsys, pics, tmp_path):
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "even", "--levels", "3",
+                       "--thresholds", "even", "--smoothing", "blur", "--min-feature", "0mm")
+    assert code == 0, err
+    sheet = (tmp_path / "even" / "cam.layers.txt").read_text(encoding="utf-8")
+    assert "83%" in sheet and "50%" in sheet  # tones 1/6 and 1/2
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "nat", "--levels", "3",
+                       "--thresholds", "natural")
+    assert code == 0, err
+    natural = (tmp_path / "nat" / "cam.layers.txt").read_text(encoding="utf-8")
+    assert "83%" not in natural
+    assert (tmp_path / "even" / "cam.svg").read_bytes() != (tmp_path / "nat" / "cam.svg").read_bytes()
+
+
+def test_engrave_regions_mode(capsys, pics, tmp_path):
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "40mm", "-o", tmp_path, "--mode", "regions",
+                         "--levels", "4", "--region-size", "4mm", "--merge", "0.6", "--formats", "svg,pdf")
+    assert code == 0 and err == "", err
+    assert sorted(p.name for p in wrote(out)) == ["cam.layers.txt", "cam.pdf", "cam.svg"]
+    doc = read_svg(tmp_path / "cam.svg")
+    assert len(doc.non_empty_layers()) == 3 and all(l.mode == "fill" for l in doc.layers)
+    fine = tmp_path / "fine"
+    run(capsys, "engrave", pics["png"], "--width", "40mm", "-o", fine, "--mode", "regions", "--levels", "4",
+        "--region-size", "0.8mm", "--merge", "0")
+    assert read_svg(fine / "cam.svg").node_count > doc.node_count
+
+
+def test_engrave_lines_mode(capsys, pics, tmp_path):
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "40mm", "-o", tmp_path, "--mode", "lines",
+                         "--line-engine", "classic", "--detail", "0.8", "--shadows", "0.2", "--preview")
+    assert code == 0 and err == "", err
+    assert {p.name for p in wrote(out)} == {"cam.svg", "cam.layers.txt", "cam.preview.png"}
+    doc = read_svg(tmp_path / "cam.svg")
+    kinds = [l.mode for l in doc.non_empty_layers()]
+    assert "line" in kinds and "fill" in kinds  # strokes, plus the shadows asked for
+    colours = [l.color for l in doc.layers]
+    assert len(set(colours)) == len(colours)
+    sheet = (tmp_path / "cam.layers.txt").read_text(encoding="utf-8")
+    assert "Line" in sheet and "Fill" in sheet
+    # less detail draws less
+    less = tmp_path / "less"
+    run(capsys, "engrave", pics["png"], "--width", "40mm", "-o", less, "--mode", "lines", "--line-engine", "classic",
+        "--detail", "0.0", "--no-sheet")
+    more = tmp_path / "more"
+    run(capsys, "engrave", pics["png"], "--width", "40mm", "-o", more, "--mode", "lines", "--line-engine", "classic",
+        "--detail", "1.0", "--no-sheet")
+    assert read_svg(less / "cam.svg").node_count < read_svg(more / "cam.svg").node_count
+
+
+def test_engrave_local_contrast_and_feature_flags_change_the_output(capsys, pics, tmp_path):
+    base = ("engrave", pics["png"], "--width", "30mm", "--levels", "4", "--no-sheet")
+    run(capsys, *base, "-o", tmp_path / "a")
+    run(capsys, *base, "-o", tmp_path / "b", "--local-contrast", "1")
+    run(capsys, *base, "-o", tmp_path / "c", "--min-feature", "1.5mm")
+    a, b, c = (tmp_path / x / "cam.svg" for x in "abc")
+    assert a.read_bytes() != b.read_bytes() and a.read_bytes() != c.read_bytes()
+    # a wider minimum feature can only remove detail
+    assert read_svg(c).node_count < read_svg(a).node_count

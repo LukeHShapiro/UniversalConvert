@@ -50,6 +50,9 @@ class PrepSettings:
     auto_levels: bool = True
     #: Unsharp-mask strength, 0 (off) .. 1.
     sharpen: float = 0.0
+    #: Local contrast boost, 0 (off) .. 1: brings out detail inside shadows
+    #: and highlights so it survives the cut to a few greys.
+    local_contrast: float = 0.0
     #: Swap light and dark, for materials that mark lighter where engraved.
     invert: bool = False
     #: Colour placed under transparent pixels.
@@ -72,6 +75,8 @@ class PrepSettings:
         _check(-1 <= self.contrast <= 1, f"contrast must be between -1 and 1, got {self.contrast}")
         _check(0.1 <= self.gamma <= 10, f"gamma must be between 0.1 and 10, got {self.gamma}")
         _check(0 <= self.sharpen <= 1, f"sharpen must be between 0 and 1, got {self.sharpen}")
+        _check(0 <= self.local_contrast <= 1,
+               f"local_contrast must be between 0 and 1, got {self.local_contrast}")
         self.background = tuple(int(v) for v in self.background)  # type: ignore[assignment]
         _check(
             len(self.background) == 3 and all(0 <= v <= 255 for v in self.background),
@@ -88,16 +93,24 @@ class BandSettings:
     #: The file gets ``levels - 1`` engraved layers.
     levels: int = 6
     #: Where the splits fall: "even" (equal steps of grey), "balanced" (each
-    #: band covers a similar area of this picture), or an explicit ascending
-    #: list of ``levels - 1`` grey values in (0, 1), 0 = black.
-    thresholds: str | list[float] = "even"
+    #: band covers a similar area of this picture), "natural" (the splits that
+    #: best separate this picture's own tones), or an explicit ascending list
+    #: of ``levels - 1`` grey values in (0, 1), 0 = black.
+    thresholds: str | list[float] = "natural"
     #: "separate": each band is its own non-overlapping region, burned once.
     #: "cumulative": each layer covers everything at least that dark, so dark
     #: areas are burned by several layers.
     stacking: Literal["separate", "cumulative"] = "separate"
-    #: Gaussian blur radius (sigma) applied before tracing. Larger = simpler
-    #: shapes, less detail.
+    #: How the picture is simplified before tracing: "blur" (plain Gaussian
+    #: blur, which also softens edges and rounds corners) or "edge" (flattens
+    #: texture and noise but keeps real edges sharp and in place).
+    smoothing: Literal["blur", "edge"] = "edge"
+    #: Strength of that simplification: detail smaller than about this is
+    #: smoothed away. Larger = simpler shapes.
     smooth_mm: float = 0.25
+    #: Light and dark features narrower than this are removed, because a laser
+    #: cannot engrave a sliver thinner than its own spot. 0 = keep everything.
+    min_feature_mm: float = 0.3
     #: Tracing resolution in pixels per millimetre.
     resolution: float = 10.0
     #: Islands and holes smaller than this are removed.
@@ -109,8 +122,8 @@ class BandSettings:
         _check(isinstance(self.levels, int) and 2 <= self.levels <= 16,
                f"levels must be a whole number from 2 to 16, got {self.levels}")
         if isinstance(self.thresholds, str):
-            _check(self.thresholds in ("even", "balanced"),
-                   f"thresholds must be 'even', 'balanced' or a list, got {self.thresholds!r}")
+            _check(self.thresholds in ("even", "balanced", "natural"),
+                   f"thresholds must be 'even', 'balanced', 'natural' or a list, got {self.thresholds!r}")
         else:
             values = [float(v) for v in self.thresholds]
             _check(len(values) == self.levels - 1,
@@ -120,6 +133,10 @@ class BandSettings:
             self.thresholds = values
         _check(self.stacking in ("separate", "cumulative"),
                f"stacking must be 'separate' or 'cumulative', got {self.stacking!r}")
+        _check(self.smoothing in ("blur", "edge"),
+               f"smoothing must be 'blur' or 'edge', got {self.smoothing!r}")
+        _check(0 <= self.min_feature_mm <= 5,
+               f"min_feature_mm must be between 0 and 5, got {self.min_feature_mm}")
         _check(0 <= self.smooth_mm <= 10, f"smooth_mm must be between 0 and 10, got {self.smooth_mm}")
         _check(1 <= self.resolution <= 50, f"resolution must be between 1 and 50 px/mm, got {self.resolution}")
         _check(self.min_area_mm2 >= 0, f"min_area_mm2 cannot be negative, got {self.min_area_mm2}")
@@ -143,6 +160,10 @@ class HatchSettings(BandSettings):
     # drop smaller fragments by default.
     smooth_mm: float = 0.5
     min_area_mm2: float = 0.5
+    # Edge-keeping smoothing leaves thin ribbons between flat patches; hatch
+    # lines across a ribbon are too short to keep, and measured mid-tones lost
+    # 15-25 % of their lines. Plain blur gives hatching fuller, even bands.
+    smoothing: Literal["blur", "edge"] = "blur"
 
     #: Line spacing in the darkest band.
     spacing_dark_mm: float = 0.25
@@ -170,6 +191,66 @@ class HatchSettings(BandSettings):
                f"crosshatch_levels must be between 0 and {self.levels - 1}, got {self.crosshatch_levels}")
         _check(self.inset_mm >= 0, f"inset_mm cannot be negative, got {self.inset_mm}")
         _check(self.min_segment_mm >= 0, f"min_segment_mm cannot be negative, got {self.min_segment_mm}")
+
+
+@dataclass
+class RegionSettings(ToneSettings):
+    """Flat regions ("paint by numbers"): the picture is first divided into
+    patches that follow its real edges, each patch takes one flat tone, and
+    the result is traced as tone layers."""
+
+    #: Typical size of a patch. Larger = fewer, bigger shapes.
+    region_mm: float = 1.5
+    #: How readily neighbouring patches of similar tone are joined, 0 .. 1.
+    merge: float = 0.5
+
+    def validate(self) -> None:
+        super().validate()
+        _check(0.2 <= self.region_mm <= 50, f"region_mm must be between 0.2 and 50, got {self.region_mm}")
+        _check(0 <= self.merge <= 1, f"merge must be between 0 and 1, got {self.merge}")
+
+
+@dataclass
+class LineSettings:
+    """Line drawing: the edges in a photo as single-line strokes."""
+
+    #: What finds the lines: "classic" (edge detection), "neural" (a small
+    #: pretrained network that draws object outlines and ignores texture) or
+    #: "auto" (neural when its model is installed, classic otherwise).
+    engine: Literal["auto", "classic", "neural"] = "auto"
+    #: Neural engine only: "best" looks at the picture at several zoom
+    #: levels and mirrored, and combines them; "fast" looks once.
+    #: "auto" is best on a graphics card and fast on a processor, where best
+    #: takes about a minute.
+    quality: Literal["auto", "fast", "best"] = "auto"
+    #: Put strong outlines and fine detail on two separate layers, so they
+    #: can be given different speed and power.
+    two_layers: bool = True
+    #: How many edges are drawn, 0 (only the strongest) .. 1 (fine detail).
+    detail: float = 0.5
+    #: Texture smaller than this is ignored when looking for edges.
+    smooth_mm: float = 0.3
+    resolution: float = 10.0
+    #: Strokes shorter than this are dropped.
+    min_length_mm: float = 2.0
+    simplify_mm: float = 0.05
+    curves: bool = True
+    #: 0 = lines only. Otherwise areas darker than this grey value (0 .. 1)
+    #: are also filled solid, on a second layer, which gives hair and deep
+    #: shadows some weight.
+    shadows: float = 0.0
+
+    def validate(self) -> None:
+        _check(self.engine in ("auto", "classic", "neural"),
+               f"engine must be 'auto', 'classic' or 'neural', got {self.engine!r}")
+        _check(self.quality in ("auto", "fast", "best"),
+               f"quality must be 'auto', 'fast' or 'best', got {self.quality!r}")
+        _check(0 <= self.detail <= 1, f"detail must be between 0 and 1, got {self.detail}")
+        _check(0 <= self.smooth_mm <= 10, f"smooth_mm must be between 0 and 10, got {self.smooth_mm}")
+        _check(1 <= self.resolution <= 50, f"resolution must be between 1 and 50 px/mm, got {self.resolution}")
+        _check(self.min_length_mm >= 0, f"min_length_mm cannot be negative, got {self.min_length_mm}")
+        _check(self.simplify_mm >= 0, f"simplify_mm cannot be negative, got {self.simplify_mm}")
+        _check(0 <= self.shadows < 1, f"shadows must be at least 0 and below 1, got {self.shadows}")
 
 
 @dataclass
@@ -202,6 +283,8 @@ class OutlineSettings:
 
 
 VECTOR_FORMATS = ("svg", "dxf", "pdf")
+#: Every engraving style.
+MODES = ("tone", "hatch", "outline", "lines", "regions")
 
 
 @dataclass
@@ -253,18 +336,20 @@ class ExportSettings:
 class EngraveSettings:
     """A complete engraving job description; also the preset file format."""
 
-    #: "tone" (filled tone layers), "hatch" (line layers) or "outline".
-    mode: Literal["tone", "hatch", "outline"] = "tone"
+    #: "tone" (filled tone layers), "hatch" (line layers), "outline",
+    #: "lines" (a line drawing of a photo) or "regions" (flat regions).
+    mode: Literal["tone", "hatch", "outline", "lines", "regions"] = "tone"
     prep: PrepSettings = field(default_factory=PrepSettings)
     tone: ToneSettings = field(default_factory=ToneSettings)
     hatch: HatchSettings = field(default_factory=HatchSettings)
     outline: OutlineSettings = field(default_factory=OutlineSettings)
+    lines: LineSettings = field(default_factory=LineSettings)
+    regions: RegionSettings = field(default_factory=RegionSettings)
     export: ExportSettings = field(default_factory=ExportSettings)
 
     def validate(self) -> None:
-        _check(self.mode in ("tone", "hatch", "outline"),
-               f"mode must be 'tone', 'hatch' or 'outline', got {self.mode!r}")
-        for part in (self.prep, self.tone, self.hatch, self.outline, self.export):
+        _check(self.mode in MODES, f"mode must be one of {', '.join(MODES)}, got {self.mode!r}")
+        for part in (self.prep, self.tone, self.hatch, self.outline, self.lines, self.regions, self.export):
             part.validate()
 
     # -- JSON ----------------------------------------------------------

@@ -7,9 +7,12 @@
         [--preset FILE]
 
   uconvert engrave INPUT... [-o DIR] [--recursive] [--preset FILE]
-        [--mode {tone,hatch,outline}] [--width LEN] [--height LEN]
+        [--mode {tone,hatch,outline,lines,regions}] [--width LEN] [--height LEN]
         [--levels N] [--stacking {separate,cumulative}]
-        [--thresholds {even,balanced}] [--invert] [--centerline]
+        [--thresholds {even,balanced,natural}] [--smoothing {blur,edge}]
+        [--min-feature LEN] [--local-contrast F] [--invert] [--centerline]
+        [--detail F] [--line-engine {auto,classic,neural}] [--shadows F]
+        [--region-size LEN] [--merge F]
         [--formats svg,dxf,pdf] [--split-layers] [--preview] [--no-sheet]
         [--overwrite {rename,overwrite,skip}] [--save-preset FILE]
 
@@ -57,8 +60,8 @@ PROG = "uconvert"
 _UNIT_WORDS = ("mm", "cm", "m", "in", "ft")
 
 
-def _length(text: str) -> float:
-    """argparse type for a length with a unit; returns millimetres."""
+def _parse_length(text: str) -> float:
+    """A length with a unit, in millimetres; a bare number is an error."""
     try:
         float(text)
     except ValueError:
@@ -68,11 +71,24 @@ def _length(text: str) -> float:
             f"{text!r} has no unit; add one, for example {text}mm, {text}cm or {text}in"
         )
     try:
-        value = parse_length_mm(text)
+        return parse_length_mm(text)
     except LengthError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _length(text: str) -> float:
+    """argparse type for a length with a unit; returns millimetres."""
+    value = _parse_length(text)
     if not value > 0:
         raise argparse.ArgumentTypeError(f"{text!r} must be a positive length")
+    return value
+
+
+def _length_or_zero(text: str) -> float:
+    """Like :func:`_length` but 0 is allowed (with a unit, e.g. "0mm")."""
+    value = _parse_length(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{text!r} cannot be negative")
     return value
 
 
@@ -116,12 +132,27 @@ def _build_parser() -> argparse.ArgumentParser:
     e.add_argument("-o", "--out-dir", metavar="DIR", help="output folder (default: beside each input)")
     e.add_argument("--recursive", action="store_true", help="look inside sub-folders")
     e.add_argument("--preset", metavar="FILE", help="start from saved settings")
-    e.add_argument("--mode", choices=("tone", "hatch", "outline"))
+    e.add_argument("--mode", choices=("tone", "hatch", "outline", "lines", "regions"))
     e.add_argument("--width", type=_length, metavar="LEN", help="page width with a unit, e.g. 100mm or 4in")
     e.add_argument("--height", type=_length, metavar="LEN", help="page height with a unit, e.g. 80mm or 3in")
     e.add_argument("--levels", type=int, help="number of greys, 2-16")
     e.add_argument("--stacking", choices=("separate", "cumulative"))
-    e.add_argument("--thresholds", choices=("even", "balanced"))
+    e.add_argument("--thresholds", choices=("even", "balanced", "natural"))
+    e.add_argument("--smoothing", choices=("blur", "edge"),
+                   help="how the picture is simplified: plain blur, or edge-keeping")
+    e.add_argument("--min-feature", type=_length_or_zero, metavar="LEN",
+                   help="remove features thinner than this, e.g. 0.3mm (0mm keeps everything)")
+    e.add_argument("--local-contrast", type=float, metavar="F",
+                   help="bring out detail in shadows and highlights, 0 (off) to 1")
+    e.add_argument("--detail", type=float, metavar="F", help="lines mode: how many edges are drawn, 0 to 1")
+    e.add_argument("--line-engine", choices=("auto", "classic", "neural"),
+                   help="lines mode: what finds the lines")
+    e.add_argument("--shadows", type=float, metavar="F",
+                   help="lines mode: also fill areas darker than this grey, 0 (off) to below 1")
+    e.add_argument("--region-size", type=_length, metavar="LEN",
+                   help="regions mode: typical patch size, e.g. 1.5mm")
+    e.add_argument("--merge", type=float, metavar="F",
+                   help="regions mode: how readily similar neighbouring patches join, 0 to 1")
     e.add_argument("--invert", action="store_true", help="swap light and dark")
     e.add_argument("--centerline", action="store_true", help="outline mode: trace stroke centres")
     e.add_argument("--formats", type=_formats_list, metavar="LIST", help="svg,dxf,pdf")
@@ -218,15 +249,30 @@ def _apply_engrave_flags(settings: EngraveSettings, args) -> None:
         settings.prep.width_mm = args.width
     if args.height is not None:
         settings.prep.height_mm = args.height
-    if args.levels is not None:
-        settings.tone.levels = args.levels
-        settings.hatch.levels = args.levels
-    if args.stacking:
-        settings.tone.stacking = args.stacking
-        settings.hatch.stacking = args.stacking
-    if args.thresholds:
-        settings.tone.thresholds = args.thresholds
-        settings.hatch.thresholds = args.thresholds
+    banded = (settings.tone, settings.hatch, settings.regions)
+    for part in banded:
+        if args.levels is not None:
+            part.levels = args.levels
+        if args.stacking:
+            part.stacking = args.stacking
+        if args.thresholds:
+            part.thresholds = args.thresholds
+        if args.smoothing:
+            part.smoothing = args.smoothing
+        if args.min_feature is not None:
+            part.min_feature_mm = args.min_feature
+    if args.local_contrast is not None:
+        settings.prep.local_contrast = args.local_contrast
+    if args.detail is not None:
+        settings.lines.detail = args.detail
+    if args.line_engine:
+        settings.lines.engine = args.line_engine
+    if args.shadows is not None:
+        settings.lines.shadows = args.shadows
+    if args.region_size is not None:
+        settings.regions.region_mm = args.region_size
+    if args.merge is not None:
+        settings.regions.merge = args.merge
     if args.invert:
         settings.prep.invert = True
     if args.centerline:

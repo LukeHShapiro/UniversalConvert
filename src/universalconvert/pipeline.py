@@ -3,13 +3,15 @@
 The window and the batch command both call these functions and nothing lower.
 
 * :func:`engrave` turns a picture into a layered :class:`Document` in one of
-  three modes (tone fills, hatch lines, outline strokes).
+  five modes (tone fills, hatch lines, outline strokes, a photo line drawing,
+  flat regions).
 * :func:`export_document` writes a document in the chosen vector formats, with
   optional per-layer files, a plain-text layer sheet and a preview picture.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from typing import Sequence
@@ -18,12 +20,14 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from . import filters
 from . import hatch as _hatch
+from . import linedraw as _linedraw
 from .curves import fit_bezier
 from .fileio import atomic_write_text
 from .model import Color, Document, Layer, Subpath
 from .palette import hex_color, layer_colors, lightburn_layer
-from .prep import Prepared, prepare
+from .prep import Prepared, prepare, prepare_rgb
 from .settings import (
     BandSettings,
     EngraveSettings,
@@ -222,6 +226,8 @@ def trace_outline(prepared: Prepared, settings: OutlineSettings, color: Color = 
         name = "Centre lines"
     else:
         band = BandSettings(
+            smoothing="blur",  # line art keeps its corners; no photo clean-up
+            min_feature_mm=0.0,
             smooth_mm=settings.smooth_mm,
             resolution=settings.resolution,
             min_area_mm2=settings.min_area_mm2,
@@ -253,12 +259,47 @@ def _mode_resolution(settings: EngraveSettings) -> float:
         return settings.tone.resolution
     if settings.mode == "hatch":
         return settings.hatch.resolution
+    if settings.mode == "lines":
+        return settings.lines.resolution
+    if settings.mode == "regions":
+        return settings.regions.resolution
     return settings.outline.resolution
+
+
+def _distinct_colors(doc: Document) -> None:
+    """Make sure no two layers of ``doc`` share a colour: a layer that repeats
+    an earlier one's colour gets the next palette colour nobody uses."""
+    pool = [tuple(c) for c in layer_colors(len(doc.layers) + 1)]
+    taken = {tuple(layer.color) for layer in doc.layers}
+    seen: set[tuple] = set()
+    for layer in doc.layers:
+        color = tuple(layer.color)
+        if color in seen:
+            color = next(c for c in pool if c not in taken)
+            taken.add(color)
+            layer.color = color
+        seen.add(color)
+
+
+def _trace_regions(prepared: Prepared, settings: EngraveSettings) -> Document:
+    """Flatten the picture into patches (filters.flatten_regions), then trace
+    the flat result as tone layers."""
+    r = settings.regions
+    flat = filters.flatten_regions(prepared.grey, r.region_mm * prepared.px_per_mm, r.merge)
+    flat_prepared = dataclasses.replace(prepared, grey=flat)
+    doc = trace_tones(flat_prepared, r, layer_colors(r.levels - 1))
+    doc.meta["mode"] = "regions"
+    return doc
 
 
 def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> Document:
     """Validate ``settings``, prepare the picture at the resolution of the
-    chosen mode, and trace it in that mode with palette.layer_colors."""
+    chosen mode, and trace it in that mode with palette.layer_colors.
+
+    "regions" flattens the picture into patches first and traces those as tone
+    layers (Document.meta["mode"] is "regions"); "lines" draws the picture's
+    edges as strokes, and when the document has several layers each gets its
+    own colour."""
     settings.validate()
     ppm = _mode_resolution(settings)
     from .prep import page_size_mm
@@ -276,6 +317,16 @@ def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> D
     elif settings.mode == "hatch":
         colors = layer_colors(settings.hatch.levels - 1)
         doc = trace_hatch(prepared, settings.hatch, colors)
+    elif settings.mode == "regions":
+        doc = _trace_regions(prepared, settings)
+    elif settings.mode == "lines":
+        # Lightest-first palette: the darkest colour (black) draws the lines.
+        shadow_color, line_color = layer_colors(2)
+        rgb = prepare_rgb(image, settings.prep, ppm)
+        doc = _linedraw.trace_line_drawing(
+            prepared, settings.lines, color=line_color, shadow_color=shadow_color, rgb=rgb
+        )
+        _distinct_colors(doc)
     else:
         doc = trace_outline(prepared, settings.outline, layer_colors(1)[0])
     doc.title = title

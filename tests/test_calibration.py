@@ -53,6 +53,9 @@ def test_digit_strokes_two_digits_pitch_and_errors():
 # --------------------------------------------------------------------------
 def test_tone_card_matches_a_real_engraving_layer_for_layer():
     s = EngraveSettings(mode="tone", prep=PrepSettings(width_mm=40.0, auto_levels=False))
+    # the card shows even steps of grey, so compare with a job that uses them
+    # (natural and balanced thresholds depend on the picture, which a card has not got)
+    s.tone.thresholds = "even"
     card = calibration_card(s)
     real = engrave(_gradient(), s)  # a gradient uses every band; "even" thresholds need no picture
     swatches = card.layers[:-1]
@@ -139,6 +142,7 @@ def test_hatch_card_density_matches_each_layers_spacing_and_angle():
     s = EngraveSettings(mode="hatch", prep=PrepSettings(width_mm=40.0, auto_levels=False))
     s.hatch.angle_step_deg = 15
     s.hatch.crosshatch_levels = 1
+    s.hatch.thresholds = "even"  # the card shows even steps of grey
     card = calibration_card(s, swatch_mm=12.0)
     real = engrave(_gradient(), s)
     swatches = card.layers[:-1]
