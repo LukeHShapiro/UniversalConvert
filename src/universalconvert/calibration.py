@@ -79,6 +79,9 @@ def calibration_card(settings: EngraveSettings, swatch_mm: float = 12.0, gap_mm:
     angle and crosshatch (pipeline.band_hatch_params, hatch.hatch_region) in
     its own "line" layer, named and described as pipeline.trace_hatch would.
     mode "outline": raises ValueError (an outline has a single layer).
+    mode "clean": raises ValueError (clean lines have no grey levels).
+    Other modes ("lines", "regions") are not cards either; they use the
+    settings of the hatch style.
 
     Under each swatch its number (1 = lightest) is drawn with digit_strokes,
     3 mm tall, on one extra "line" layer named "Labels" whose colour differs
@@ -90,6 +93,11 @@ def calibration_card(settings: EngraveSettings, swatch_mm: float = 12.0, gap_mm:
     settings.validate()
     if settings.mode == "outline":
         raise ValueError("an outline has a single layer, so it needs no calibration card")
+    if settings.mode == "clean":
+        raise ValueError(
+            "clean lines have no grey levels, so there is nothing to calibrate; "
+            "choose the tone or hatch style for a calibration card"
+        )
     if not (swatch_mm > 0 and gap_mm > 0):
         raise ValueError("swatch_mm and gap_mm must be positive")
     band = settings.tone if settings.mode == "tone" else settings.hatch

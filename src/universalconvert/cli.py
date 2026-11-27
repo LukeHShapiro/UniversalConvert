@@ -7,11 +7,13 @@
         [--preset FILE]
 
   uconvert engrave INPUT... [-o DIR] [--recursive] [--preset FILE]
-        [--mode {tone,hatch,outline,lines,regions}] [--width LEN] [--height LEN]
+        [--mode {clean,tone,hatch,outline,lines,regions}] [--width LEN] [--height LEN]
         [--levels N] [--stacking {separate,cumulative}]
         [--thresholds {even,balanced,natural}] [--smoothing {blur,edge}]
         [--min-feature LEN] [--outline-regions] [--local-contrast F]
         [--invert] [--centerline]
+        [--whole-picture] [--fill-features] [--no-outline] [--keep-doubles]
+        [--no-straighten]
         [--detail F] [--line-engine {auto,classic,neural}] [--shadows F]
         [--region-size LEN] [--merge F]
         [--formats svg,dxf,pdf] [--split-layers] [--preview] [--no-sheet]
@@ -24,6 +26,10 @@
   uconvert info FILE
 
 Rules
+* With no --mode and no preset the style is "clean": the main subject of the
+  picture only, drawn as its outline, the outlines of its features and its
+  main lines, with no shading. A preset's own mode is kept unless --mode says
+  otherwise. ``convert`` of a picture to svg/dxf uses the same default.
 * LEN values need a unit ("4in", "100mm", "10cm"); a bare number is an error
   whose message says to add a unit, because guessing inches versus millimetres
   ruins material.
@@ -133,7 +139,8 @@ def _build_parser() -> argparse.ArgumentParser:
     e.add_argument("-o", "--out-dir", metavar="DIR", help="output folder (default: beside each input)")
     e.add_argument("--recursive", action="store_true", help="look inside sub-folders")
     e.add_argument("--preset", metavar="FILE", help="start from saved settings")
-    e.add_argument("--mode", choices=("tone", "hatch", "outline", "lines", "regions"))
+    e.add_argument("--mode", choices=("clean", "tone", "hatch", "outline", "lines", "regions"),
+                   help="engraving style (default: clean, the main subject as clean lines)")
     e.add_argument("--width", type=_length, metavar="LEN", help="page width with a unit, e.g. 100mm or 4in")
     e.add_argument("--height", type=_length, metavar="LEN", help="page height with a unit, e.g. 80mm or 3in")
     e.add_argument("--levels", type=int, help="number of greys, 2-16")
@@ -147,7 +154,17 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="also draw a line around every grey region, on a layer of its own")
     e.add_argument("--local-contrast", type=float, metavar="F",
                    help="bring out detail in shadows and highlights, 0 (off) to 1")
-    e.add_argument("--detail", type=float, metavar="F", help="lines mode: how many edges are drawn, 0 to 1")
+    e.add_argument("--detail", type=float, metavar="F",
+                   help="clean and lines modes: how many lines are drawn, 0 to 1")
+    e.add_argument("--whole-picture", action="store_true",
+                   help="clean mode: trace the whole picture, not just its main subject")
+    e.add_argument("--fill-features", action="store_true",
+                   help="clean mode: fill dark features (windows, openings) solid instead of outlining them")
+    e.add_argument("--no-outline", action="store_true", help="clean mode: leave out the subject's outline")
+    e.add_argument("--keep-doubles", action="store_true",
+                   help="clean mode: keep lines that run side by side instead of merging them")
+    e.add_argument("--no-straighten", action="store_true",
+                   help="clean mode: keep nearly straight lines as they are instead of straightening them")
     e.add_argument("--line-engine", choices=("auto", "classic", "neural"),
                    help="lines mode: what finds the lines")
     e.add_argument("--shadows", type=float, metavar="F",
@@ -270,6 +287,17 @@ def _apply_engrave_flags(settings: EngraveSettings, args) -> None:
         settings.prep.local_contrast = args.local_contrast
     if args.detail is not None:
         settings.lines.detail = args.detail
+        settings.clean.detail = args.detail
+    if args.whole_picture:
+        settings.clean.subject_only = False
+    if args.fill_features:
+        settings.clean.fill_features = True
+    if args.no_outline:
+        settings.clean.outline = False
+    if args.keep_doubles:
+        settings.clean.merge_doubles_mm = 0.0
+    if args.no_straighten:
+        settings.clean.straighten_mm = 0.0
     if args.line_engine:
         settings.lines.engine = args.line_engine
     if args.shadows is not None:
@@ -334,6 +362,8 @@ def _cmd_engrave(args) -> int:
             _out(f"wrote {out}")
         if not written:
             _out(f"skipped {path} (output already exists)")
+        if settings.mode == "clean" and settings.clean.subject_only and doc.meta.get("subject_note"):
+            _out(f"note: {path.name}: {doc.meta['subject_note']}")
     return 1 if failed else 0
 
 
@@ -345,7 +375,7 @@ def _cmd_card(args) -> int:
         settings = _load_preset(args.preset)
         if args.mode:
             settings.mode = args.mode
-        elif settings.mode == "outline":
+        elif settings.mode in ("outline", "clean"):  # these have no grey levels to calibrate
             settings.mode = "tone"
         if args.levels is not None:
             settings.tone.levels = args.levels

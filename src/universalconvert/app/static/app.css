@@ -294,6 +294,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 .field-stack > .hint { margin: 0; }
 .stack.tight { padding-top: 0; gap: 4px; }
 .check span { min-width: 0; }
+/* A choice that belongs to the one above it. */
+.check.indent { margin-left: 24px; }
 .check input { flex: none; }
 .slider-row { display: grid; grid-template-columns: 1fr 40px; grid-template-areas: "l o" "s s"; gap: 0 8px; align-items: center; }
 .slider-row label { grid-area: l; }

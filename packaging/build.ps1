@@ -10,7 +10,11 @@ param(
     [string]$Python = "L:\_scratch\greylayers\venv\Scripts\python.exe",
     [string]$Work = "L:\_scratch\greylayers\package",
     [string]$Iscc = "",
-    # An already downloaded copy of the neural model; downloaded if empty.
+    # Where to find the models without downloading them: a folder holding any of
+    # edge_detection_dexined_2024sep.onnx, u2netp.onnx, isnet-general-use.onnx
+    # and the licence files LICENSE-U2Net.txt and LICENSE-ISNet.txt, or the
+    # single DexiNed file. Anything not found there is downloaded; if empty,
+    # everything is downloaded.
     [string]$ModelSource = "",
     [switch]$SkipInstaller,
     [switch]$SkipFreeze
@@ -27,7 +31,16 @@ Write-Host "UniversalConvert $version"
 & $Python (Join-Path $here "make_icon.py") (Join-Path $here "app.ico")
 if ($LASTEXITCODE -ne 0) { throw "icon step failed" }
 $modelArgs = @((Join-Path $here "fetch_model.py"), (Join-Path $here "models"))
-if ($ModelSource) { $modelArgs += @("--source", $ModelSource) }
+if ($ModelSource) {
+    if (-not (Test-Path $ModelSource)) { throw "model source not found: $ModelSource" }
+    if (Test-Path $ModelSource -PathType Container) {
+        # A folder: any of the three models and their licences found in it are used.
+        $modelArgs += @("--source-dir", $ModelSource)
+    } else {
+        # A single file (the original DexiNed download); models beside it are used too.
+        $modelArgs += @("--source", $ModelSource, "--source-dir", (Split-Path -Parent (Resolve-Path $ModelSource)))
+    }
+}
 & $Python @modelArgs
 if ($LASTEXITCODE -ne 0) { throw "model step failed" }
 & $Python (Join-Path $here "make_notices.py") (Join-Path $here "THIRD-PARTY-NOTICES.txt")

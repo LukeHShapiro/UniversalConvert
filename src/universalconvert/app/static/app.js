@@ -9,7 +9,7 @@
   var NAMES = {
     png: 'PNG', jpeg: 'JPEG', webp: 'WebP', bmp: 'BMP', tiff: 'TIFF', gif: 'GIF',
     avif: 'AVIF', ico: 'ICO', pdf: 'PDF', svg: 'SVG', dxf: 'DXF',
-    'laser:tone': 'Laser: tone layers', 'laser:hatch': 'Laser: hatch lines', 'laser:lines': 'Laser: line drawing',
+    'laser:clean': 'Laser: clean lines', 'laser:tone': 'Laser: tone layers', 'laser:hatch': 'Laser: hatch lines', 'laser:lines': 'Laser: line drawing',
     'laser:regions': 'Laser: flat regions', 'laser:outline': 'Laser: outline'
   };
   var DETAIL_SCALE = { tone: 0.6, hatch: 1.2, regions: 0.6, outline: 0.2 };
@@ -23,6 +23,7 @@
     prefs: {},
     engDefaults: null,
     neural: { available: false, device: null, reason: null },
+    subject: { available: false, reason: null },
     files: [],
     nextId: 1,
     outMode: 'same',
@@ -461,6 +462,20 @@
     var sh = Math.round(s.lines.shadows * 100);
     $('#e-shadows').value = sh; setOut('#e-shadows-out', sh === 0 ? 'Off' : sh);
     $('#e-centre').checked = !!s.outline.centerline;
+    var cl = s.clean;
+    var subjectOk = !!S.subject.available;
+    $('#e-subject').checked = subjectOk && !!cl.subject_only;
+    $('#e-subject').disabled = !subjectOk;
+    $('#e-subject-reason').hidden = subjectOk;
+    $('#e-subject-reason').textContent = subjectOk ? '' : (S.subject.reason || 'The subject finder is not available, so the whole picture is traced.');
+    var cd = Math.round(cl.detail * 100);
+    $('#e-cdetail').value = cd; setOut('#e-cdetail-out', cd === 0 ? 'None' : cd);
+    $('#e-coutline').checked = !!cl.outline;
+    $('#e-features').checked = !!cl.features;
+    $('#e-fillfeat').checked = !!cl.fill_features;
+    $('#e-fillfeat').disabled = !cl.features;
+    $('#e-merge-doubles').checked = cl.merge_doubles_mm > 0;
+    $('#e-straighten').checked = cl.straighten_mm > 0;
     var scale = DETAIL_SCALE[s.mode];
     var d = scale ? Math.max(0, Math.min(100, Math.round((1 - s[s.mode].smooth_mm / scale) * 100))) : 0;
     $('#e-detail').value = d; setOut('#e-detail-out', d);
@@ -492,6 +507,8 @@
 
   function showGroups() {
     var m = E.settings.mode;
+    $('#grp-clean').hidden = m !== 'clean';
+    $('#row-localc').hidden = m === 'clean';
     $('#grp-bands').hidden = BAND_MODES.indexOf(m) < 0;
     $('#grp-hatch').hidden = m !== 'hatch';
     $('#grp-regions').hidden = m !== 'regions';
@@ -549,9 +566,20 @@
     s.lines.two_layers = $('#e-two').checked;
     s.lines.shadows = parseInt($('#e-shadows').value, 10) / 100;
     setOut('#e-shadows-out', s.lines.shadows === 0 ? 'Off' : $('#e-shadows').value);
-    s.prep.local_contrast = parseInt($('#e-localc').value, 10) / 100;
+    if (mode !== 'clean') s.prep.local_contrast = parseInt($('#e-localc').value, 10) / 100;
     setOut('#e-localc-out', $('#e-localc').value);
     s.outline.centerline = $('#e-centre').checked;
+    var cl = s.clean, dc = (S.engDefaults || {}).clean || {};
+    if (!$('#e-subject').disabled) cl.subject_only = $('#e-subject').checked;
+    cl.detail = parseInt($('#e-cdetail').value, 10) / 100;
+    setOut('#e-cdetail-out', cl.detail === 0 ? 'None' : $('#e-cdetail').value);
+    cl.outline = $('#e-coutline').checked;
+    cl.features = $('#e-features').checked;
+    cl.fill_features = $('#e-fillfeat').checked;
+    $('#e-fillfeat').disabled = !cl.features;
+    // On means the engine's own distance (or one a saved preset chose); off means 0.
+    cl.merge_doubles_mm = $('#e-merge-doubles').checked ? (cl.merge_doubles_mm > 0 ? cl.merge_doubles_mm : dc.merge_doubles_mm) : 0;
+    cl.straighten_mm = $('#e-straighten').checked ? (cl.straighten_mm > 0 ? cl.straighten_mm : dc.straighten_mm) : 0;
     if (source === 'e-detail' && DETAIL_SCALE[mode]) {
       var d = parseInt($('#e-detail').value, 10);
       s[mode].smooth_mm = Math.round(DETAIL_SCALE[mode] * (1 - d / 100) * 1000) / 1000;
@@ -639,7 +667,9 @@
   // Under the preview: which line finder drew it, or why it fell back.
   function showEngineNote(r, view) {
     var text = '';
-    if (view !== 'original' && E.settings.mode === 'lines') {
+    if (view !== 'original' && E.settings.mode === 'clean') {
+      text = (r.notes || []).join(' ');
+    } else if (view !== 'original' && E.settings.mode === 'lines') {
       if (r.engine_note) text = r.engine_note;
       else if (r.engine === 'neural') {
         if (r.device) S.neural.device = r.device;
@@ -661,7 +691,7 @@
         h('span', { class: 'pct', text: l.dark === null || l.dark === undefined ? '' : l.dark + '% dark' }));
       ol.appendChild(li);
     });
-    setOut('#e-layers-note', layers.length ? plural(layers.length, 'layer') + ', lightest first' : 'No layers for this picture with these settings.');
+    setOut('#e-layers-note', layers.length ? plural(layers.length, 'layer') + (E.settings.mode === 'clean' ? '' : ', lightest first') : 'No layers for this picture with these settings.');
   }
 
   function runPreview() {
@@ -691,7 +721,7 @@
   function openEngrave(f) {
     E.row = f;
     var s = withDefaults(clone(S.engDefaults), clone(f.engrave || S.prefs.engrave || {}));
-    s.mode = modeOf(f.target) || 'tone';
+    s.mode = modeOf(f.target) || 'clean';
     E.settings = normaliseSettings(cleanSettings(s));
     E.seq++;
     E.open = true; E.showOriginal = false; E.look = 'result'; E.wmm = null; E.hmm = null; E.cache = [];
@@ -877,6 +907,7 @@
       S.prefs = st.prefs || {};
       S.engDefaults = st.engrave_defaults;
       S.neural = st.neural || S.neural;
+      S.subject = st.subject || S.subject;
       applyUnits(S.prefs.units === 'mm' ? 'mm' : 'in');
       S.opts.overwrite = S.prefs.overwrite || 'rename';
       writeOptions();

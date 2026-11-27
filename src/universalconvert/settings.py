@@ -258,6 +258,53 @@ class LineSettings:
 
 
 @dataclass
+class CleanSettings:
+    """Clean lines: the main subject only, drawn as its outline, the outlines
+    of its features (windows, openings) and its main lines. No shading."""
+
+    resolution: float = 10.0
+    #: Leave out everything that is not the main subject (sky, water,
+    #: background). Needs the subject-finder model; without it the whole
+    #: picture is traced.
+    subject_only: bool = True
+    #: Draw the subject's outer outline.
+    outline: bool = True
+    #: Draw the subject's dark features (windows, openings) as shapes.
+    features: bool = True
+    #: Fill those features solid instead of outlining them.
+    fill_features: bool = False
+    #: An area darker than this grey value (0 = black .. 1) is a dark feature.
+    feature_darkness: float = 0.36
+    #: Dark features smaller than this are ignored.
+    min_feature_mm2: float = 1.5
+    #: How many of the subject's own lines are drawn, 0 (none: outline and
+    #: features only) .. 1 (fine detail).
+    detail: float = 0.3
+    #: Lines shorter than this are dropped (small closed shapes such as
+    #: portholes are kept regardless).
+    min_length_mm: float = 8.0
+    #: Where two lines run side by side closer than this, only the longer is
+    #: kept. 0 keeps both.
+    merge_doubles_mm: float = 0.9
+    #: A line that strays less than this from a straight line becomes
+    #: straight. 0 never straightens.
+    straighten_mm: float = 0.45
+    simplify_mm: float = 0.2
+
+    def validate(self) -> None:
+        _check(1 <= self.resolution <= 50, f"resolution must be between 1 and 50 px/mm, got {self.resolution}")
+        _check(0 < self.feature_darkness < 1,
+               f"feature_darkness must lie strictly between 0 and 1, got {self.feature_darkness}")
+        _check(self.min_feature_mm2 >= 0, f"min_feature_mm2 cannot be negative, got {self.min_feature_mm2}")
+        _check(0 <= self.detail <= 1, f"detail must be between 0 and 1, got {self.detail}")
+        _check(self.min_length_mm >= 0, f"min_length_mm cannot be negative, got {self.min_length_mm}")
+        _check(0 <= self.merge_doubles_mm <= 10,
+               f"merge_doubles_mm must be between 0 and 10, got {self.merge_doubles_mm}")
+        _check(0 <= self.straighten_mm <= 5, f"straighten_mm must be between 0 and 5, got {self.straighten_mm}")
+        _check(self.simplify_mm >= 0, f"simplify_mm cannot be negative, got {self.simplify_mm}")
+
+
+@dataclass
 class OutlineSettings:
     """Outline tracing of logos and line art into strokes."""
 
@@ -288,7 +335,7 @@ class OutlineSettings:
 
 VECTOR_FORMATS = ("svg", "dxf", "pdf")
 #: Every engraving style.
-MODES = ("tone", "hatch", "outline", "lines", "regions")
+MODES = ("clean", "tone", "hatch", "outline", "lines", "regions")
 
 
 @dataclass
@@ -340,9 +387,11 @@ class ExportSettings:
 class EngraveSettings:
     """A complete engraving job description; also the preset file format."""
 
-    #: "tone" (filled tone layers), "hatch" (line layers), "outline",
-    #: "lines" (a line drawing of a photo) or "regions" (flat regions).
-    mode: Literal["tone", "hatch", "outline", "lines", "regions"] = "tone"
+    #: "clean" (the subject as clean lines, no shading; the default), "tone"
+    #: (filled tone layers), "hatch" (line layers), "outline", "lines" (a line
+    #: drawing of the whole photo) or "regions" (flat regions).
+    mode: Literal["clean", "tone", "hatch", "outline", "lines", "regions"] = "clean"
+    clean: CleanSettings = field(default_factory=CleanSettings)
     prep: PrepSettings = field(default_factory=PrepSettings)
     tone: ToneSettings = field(default_factory=ToneSettings)
     hatch: HatchSettings = field(default_factory=HatchSettings)
@@ -353,7 +402,7 @@ class EngraveSettings:
 
     def validate(self) -> None:
         _check(self.mode in MODES, f"mode must be one of {', '.join(MODES)}, got {self.mode!r}")
-        for part in (self.prep, self.tone, self.hatch, self.outline, self.lines, self.regions, self.export):
+        for part in (self.clean, self.prep, self.tone, self.hatch, self.outline, self.lines, self.regions, self.export):
             part.validate()
 
     # -- JSON ----------------------------------------------------------

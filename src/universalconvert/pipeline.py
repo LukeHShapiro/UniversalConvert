@@ -3,8 +3,8 @@
 The window and the batch command both call these functions and nothing lower.
 
 * :func:`engrave` turns a picture into a layered :class:`Document` in one of
-  five modes (tone fills, hatch lines, outline strokes, a photo line drawing,
-  flat regions).
+  six modes (clean lines of the main subject, tone fills, hatch lines, outline
+  strokes, a photo line drawing, flat regions).
 * :func:`export_document` writes a document in the chosen vector formats, with
   optional per-layer files, a plain-text layer sheet and a preview picture.
 """
@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from . import clean as _clean
 from . import filters
 from . import hatch as _hatch
 from . import linedraw as _linedraw
@@ -270,6 +271,8 @@ def trace_outline(prepared: Prepared, settings: OutlineSettings, color: Color = 
 # the whole job
 # --------------------------------------------------------------------------
 def _mode_resolution(settings: EngraveSettings) -> float:
+    if settings.mode == "clean":
+        return settings.clean.resolution
     if settings.mode == "tone":
         return settings.tone.resolution
     if settings.mode == "hatch":
@@ -311,7 +314,10 @@ def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> D
     """Validate ``settings``, prepare the picture at the resolution of the
     chosen mode, and trace it in that mode with palette.layer_colors.
 
-    "regions" flattens the picture into patches first and traces those as tone
+    "clean" (the default) draws the main subject only, as its outline, the
+    outlines of its features and its main lines, with no shading (see
+    clean.py); its line layers have no darkness figure. "regions" flattens the
+    picture into patches first and traces those as tone
     layers (Document.meta["mode"] is "regions"); "lines" draws the picture's
     edges as strokes, and when the document has several layers each gets its
     own colour."""
@@ -326,7 +332,11 @@ def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> D
             "to trace; lower the resolution or the page size"
         )
     prepared = prepare(image, settings.prep, ppm)
-    if settings.mode == "tone":
+    if settings.mode == "clean":
+        # Lightest-first palette: the darkest colour (black) draws the outline.
+        rgb = prepare_rgb(image, settings.prep, ppm)
+        doc = _clean.trace_clean(prepared, settings.clean, rgb, layer_colors(3))
+    elif settings.mode == "tone":
         colors = layer_colors(settings.tone.levels - 1)
         doc = trace_tones(prepared, settings.tone, colors)
     elif settings.mode == "hatch":

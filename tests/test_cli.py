@@ -228,7 +228,7 @@ def test_height_sets_page_too(capsys, pics, tmp_path):
 # engrave
 # --------------------------------------------------------------------------
 def test_engrave_default_writes_svg_and_layer_sheet(capsys, pics, tmp_path):
-    code, out, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path)
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path, "--mode", "tone")
     assert code == 0 and err == ""
     names = sorted(p.name for p in wrote(out))
     assert names == ["cam.layers.txt", "cam.svg"]
@@ -460,6 +460,7 @@ def test_new_flags_reach_the_settings(capsys, pics, tmp_path):
     assert s.mode == "regions"
     assert s.prep.local_contrast == pytest.approx(0.4)
     assert (s.lines.detail, s.lines.engine, s.lines.shadows) == (0.7, "classic", 0.2)
+    assert s.clean.detail == 0.7  # --detail also sets the clean style
     assert (s.regions.region_mm, s.regions.merge) == (pytest.approx(2.0), 0.3)
     # the band flags go to every band-based mode
     for part in (s.tone, s.hatch, s.regions):
@@ -523,12 +524,12 @@ def test_default_preset_carries_the_new_defaults(capsys, pics, tmp_path):
 
 
 def test_thresholds_even_flag_changes_the_tones_in_the_sheet(capsys, pics, tmp_path):
-    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "even", "--levels", "3",
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "even", "--mode", "tone", "--levels", "3",
                        "--thresholds", "even", "--smoothing", "blur", "--min-feature", "0mm")
     assert code == 0, err
     sheet = (tmp_path / "even" / "cam.layers.txt").read_text(encoding="utf-8")
     assert "83%" in sheet and "50%" in sheet  # tones 1/6 and 1/2
-    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "nat", "--levels", "3",
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "nat", "--mode", "tone", "--levels", "3",
                        "--thresholds", "natural")
     assert code == 0, err
     natural = (tmp_path / "nat" / "cam.layers.txt").read_text(encoding="utf-8")
@@ -572,7 +573,7 @@ def test_engrave_lines_mode(capsys, pics, tmp_path):
 
 
 def test_engrave_local_contrast_and_feature_flags_change_the_output(capsys, pics, tmp_path):
-    base = ("engrave", pics["png"], "--width", "30mm", "--levels", "4", "--no-sheet")
+    base = ("engrave", pics["png"], "--width", "30mm", "--mode", "tone", "--levels", "4", "--no-sheet")
     run(capsys, *base, "-o", tmp_path / "a")
     run(capsys, *base, "-o", tmp_path / "b", "--local-contrast", "1")
     run(capsys, *base, "-o", tmp_path / "c", "--min-feature", "1.5mm")
@@ -605,3 +606,121 @@ def test_engrave_outline_regions_flag_is_saved_in_the_preset_for_every_band_styl
     saved = EngraveSettings.load(preset)
     assert saved.tone.outline and saved.hatch.outline and saved.regions.outline
     assert not EngraveSettings().tone.outline
+
+
+# --------------------------------------------------------------------------
+# clean lines: the default style
+# --------------------------------------------------------------------------
+CLEAN_MODELS = Path(r"L:\_scratch\greylayers\models\all")
+
+
+@pytest.fixture
+def models(monkeypatch):
+    """The subject-finder and edge-finder models, or skip."""
+    from universalconvert import neural, subject
+
+    missing = [n for n in (neural.MODEL_FILE, subject.MODEL_FILE) if not (CLEAN_MODELS / n).is_file()]
+    if missing:
+        pytest.skip(f"model file(s) {', '.join(missing)} not found in {CLEAN_MODELS}")
+    monkeypatch.setenv(neural.MODELS_ENV, str(CLEAN_MODELS))
+    neural._clear_cache()
+    subject._reset()
+    yield
+    neural._clear_cache()
+    subject._reset()
+
+
+def test_engrave_with_no_mode_and_no_preset_is_clean_lines(capsys, pics, tmp_path, models):
+    preset = tmp_path / "p.json"
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "o",
+                         "--save-preset", preset)
+    assert code == 0 and err == "", err
+    assert EngraveSettings.load(preset).mode == "clean"
+    sheet = (tmp_path / "o" / "cam.layers.txt").read_text(encoding="utf-8")
+    assert "Outline" in sheet and "Tone " not in sheet
+    doc = read_svg(tmp_path / "o" / "cam.svg")
+    assert doc.non_empty_layers() and all(l.mode == "line" for l in doc.non_empty_layers())
+    assert len(doc.non_empty_layers()) <= 3
+    # the sheet lists line layers without a darkness figure
+    rows = [ln for ln in sheet.splitlines() if ln[:2].isdigit()]
+    assert rows and all(" Line " in ln for ln in rows)
+
+
+def test_convert_picture_to_svg_gives_the_clean_trace(capsys, pics, tmp_path, models):
+    code, out, err = run(capsys, "convert", pics["png"], "--to", "svg", "-o", tmp_path / "o")
+    assert code == 0, err
+    doc = read_svg(wrote(out)[0])
+    layers = doc.non_empty_layers()
+    assert layers and all(l.mode == "line" for l in layers)
+    assert any(l.color == (0, 0, 0) for l in layers)  # the outline is the black layer
+
+
+def test_a_preset_keeps_its_own_mode_and_the_mode_flag_overrides_it(capsys, pics, tmp_path, models):
+    preset = tmp_path / "p.json"
+    s = EngraveSettings(mode="tone")
+    s.tone.levels = 3
+    s.save(preset)
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "t", "--preset", preset)
+    assert code == 0, err
+    assert "Tone " in (tmp_path / "t" / "cam.layers.txt").read_text(encoding="utf-8")
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "c", "--preset", preset,
+                       "--mode", "clean")
+    assert code == 0, err
+    assert "Tone " not in (tmp_path / "c" / "cam.layers.txt").read_text(encoding="utf-8")
+
+
+def test_clean_flags_reach_the_settings(capsys, pics, tmp_path):
+    saved = tmp_path / "p.json"
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "20mm", "-o", tmp_path / "o", "--no-sheet",
+                       "--mode", "clean", "--whole-picture", "--fill-features", "--no-outline", "--keep-doubles",
+                       "--no-straighten", "--detail", "0.6", "--save-preset", saved)
+    assert code == 0, err
+    c = EngraveSettings.load(saved).clean
+    assert (c.subject_only, c.fill_features, c.outline) == (False, True, False)
+    assert (c.merge_doubles_mm, c.straighten_mm, c.detail) == (0.0, 0.0, 0.6)
+    # without the flags the defaults stay
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "20mm", "-o", tmp_path / "o2", "--no-sheet",
+                       "--mode", "clean", "--whole-picture", "--save-preset", saved)
+    assert code == 0, err
+    c = EngraveSettings.load(saved).clean
+    assert (c.subject_only, c.fill_features, c.outline, c.straighten_mm) == (False, False, True, 0.45)
+    assert c.merge_doubles_mm == 0.9 and c.detail == 0.3
+
+
+def test_whole_picture_gives_no_outline_layer(capsys, pics, tmp_path, models):
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "w", "--whole-picture")
+    assert code == 0 and err == "", err
+    assert "Outline" not in (tmp_path / "w" / "cam.layers.txt").read_text(encoding="utf-8")
+
+
+def test_fill_features_makes_a_fill_layer_in_the_file(capsys, pics, tmp_path, models):
+    code, _, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "f", "--fill-features",
+                       "--whole-picture")
+    assert code == 0, err
+    sheet = (tmp_path / "f" / "cam.layers.txt").read_text(encoding="utf-8")
+    row = next(ln for ln in sheet.splitlines() if "Features" in ln)
+    assert " Fill " in row and "92%" in row
+
+
+def test_a_missing_subject_model_is_a_note_not_a_failure(capsys, pics, tmp_path, monkeypatch):
+    from universalconvert import neural, subject
+
+    monkeypatch.setenv(neural.MODELS_ENV, str(tmp_path / "empty"))
+    if subject.model_path() is not None:
+        pytest.skip("a subject model is installed in the package's own models folder")
+    subject._reset()
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "20mm", "-o", tmp_path / "o")
+    assert code == 0 and err == "", err
+    notes = [ln for ln in out.splitlines() if ln.startswith("note: cam.png:")]
+    assert len(notes) == 1 and subject.MODEL_FILE in notes[0] and "whole picture" in notes[0]
+    # asking for the whole picture on purpose is not worth a note
+    code, out, err = run(capsys, "engrave", pics["png"], "--width", "20mm", "-o", tmp_path / "w", "--whole-picture")
+    assert code == 0 and not [ln for ln in out.splitlines() if ln.startswith("note:")]
+
+
+def test_card_from_a_clean_preset_falls_back_to_tone(capsys, tmp_path):
+    preset = tmp_path / "c.json"
+    EngraveSettings(mode="clean").save(preset)
+    code, out, err = run(capsys, "card", "-o", tmp_path / "c", "--preset", preset)
+    assert code == 0, err
+    assert read_svg(tmp_path / "c.svg").non_empty_layers()[0].mode == "fill"

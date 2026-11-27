@@ -40,7 +40,7 @@ log = logging.getLogger("universalconvert.app")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 #: Engraving styles in the order the window lists them. Any style the engine
 #: gains later is appended, so the list never falls behind settings.MODES.
-_MODE_ORDER = ("tone", "hatch", "lines", "regions", "outline")
+_MODE_ORDER = ("clean", "tone", "hatch", "lines", "regions", "outline")
 LASER_MODES = tuple(m for m in _MODE_ORDER if m in MODES) + tuple(m for m in MODES if m not in _MODE_ORDER)
 LASER_TARGETS = tuple(f"laser:{m}" for m in LASER_MODES)
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -406,6 +406,31 @@ def neural_info() -> dict:
     return {"available": ok, "device": _neural_device if ok else None, "reason": reason}
 
 
+def subject_info() -> dict:
+    """The subject finder's status for /api/state. Cheap: it never loads the
+    network."""
+    from .. import subject
+
+    try:
+        ok = bool(subject.available())
+        reason = None if ok else subject.unavailable_reason()
+    except Exception:
+        ok, reason = False, "The subject finder could not be checked."
+    return {"available": ok, "reason": reason}
+
+
+def _doc_notes(doc) -> list[str]:
+    """The sentences the engine recorded about how it drew a document (for
+    example that the whole picture was traced because no subject was found)."""
+    meta = getattr(doc, "meta", None) or {}
+    notes: list[str] = []
+    for key in ("subject_note", "engine_note"):
+        text = meta.get(key)
+        if isinstance(text, str) and text.strip() and text not in notes:
+            notes.append(text)
+    return notes
+
+
 def _run_laser_job(job: dict, folder: Path, item_warnings: list[str]) -> list[str]:
     from ..pipeline import engrave, export_document
 
@@ -430,9 +455,10 @@ def _run_laser_job(job: dict, folder: Path, item_warnings: list[str]) -> list[st
         if kind == "pdf" and settings.prep.width_mm is None and settings.prep.height_mm is None:
             settings.prep.width_mm = loaded.image.width * 25.4 / opts.dpi
         doc = engrave(loaded.image, settings, title=src.stem)
-        note = _note_engine(doc)
-        if note and note not in item_warnings:
-            item_warnings.append(note)
+        _note_engine(doc)
+        for note in _doc_notes(doc):
+            if note not in item_warnings:
+                item_warnings.append(note)
         stem = f"{src.stem}-{i + 1:03d}" if len(wanted) > 1 else src.stem
         paths = export_document(doc, folder, stem, settings.export, source_name=src.name)
         written.extend(str(p) for p in paths)
@@ -522,7 +548,7 @@ def _png_data_url(image) -> str:
 
 
 def make_preview(cache: PreviewCache, data: dict) -> dict:
-    from ..pipeline import _mode_resolution, _percent_dark, engrave
+    from ..pipeline import _percent_dark, engrave
     from ..prep import page_size_mm, prepare
     from ..rasterize import render_colors, render_tone, to_image
 
@@ -545,16 +571,18 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
         setattr(getattr(settings, name), "curves", False)
     wmm, hmm = page_size_mm(image.width, image.height, settings.prep)
     wanted = max_px / max(wmm, hmm)
-    ppm = max(1.0, min(_mode_resolution(settings), wanted))
+    ppm = max(1.0, min(getattr(settings, settings.mode).resolution, wanted))
     getattr(settings, settings.mode).resolution = ppm
     # A line drawing's strokes are 0.1 mm wide, under a pixel at preview size,
-    # so draw them about two pixels wide to read as lines.
+    # so draw them about two pixels wide to read as lines. Clean lines are
+    # drawn the same way.
     # The lines around grey regions are drawn the same way, about 1.5 pixels wide.
-    stroke_mm = max(0.1, 2.0 / ppm) if settings.mode == "lines" else 0.1
+    stroke_mm = max(0.1, 2.0 / ppm) if settings.mode in ("lines", "clean") else 0.1
     if settings.mode in ("tone", "hatch", "regions") and getattr(settings, settings.mode).outline:
         stroke_mm = max(0.1, 1.5 / ppm)
 
     layers: list[dict] = []
+    notes: list[str] = []
     engine = engine_note = device = None
     try:
         if view == "original":
@@ -565,6 +593,7 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
             doc = engrave(image, settings, title="")
             width_mm, height_mm = doc.width_mm, doc.height_mm
             engine_note = _note_engine(doc)
+            notes = _doc_notes(doc)
             engine = doc.meta.get("engine")
             if engine == "neural":
                 device = _neural_device
@@ -594,6 +623,7 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
         "layers": layers,
         "engine": engine,
         "engine_note": engine_note,
+        "notes": notes,
         "device": device,
         "seconds": round(time.perf_counter() - started, 3),
     }
@@ -660,6 +690,7 @@ class AppServer:
             "engrave_defaults": EngraveSettings().to_dict(),
             "targets": list(convert.TARGETS),
             "neural": neural_info(),
+            "subject": subject_info(),
         }
 
     def api_describe(self, body: dict) -> dict:

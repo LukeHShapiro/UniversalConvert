@@ -163,9 +163,27 @@ def test_every_valid_pair_converts(fixtures, tmp_path, source, target):
         mm = (40.0, 20.0)  # DXF has no page: the page is the drawing's bounding box (the 40 x 20 rect)
     if source in ("jpg", "png", "gif") and target == "pdf":
         mm = (IMG_W * 25.4 / opts.dpi, IMG_H * 25.4 / opts.dpi)
-    _check_output(result.outputs[0], target, px, mm)
+    if source in ("jpg", "png", "gif") and target == "dxf":
+        # A traced picture: DXF has no page, so the size read back is the
+        # drawing's own extent, and the default trace draws only the main
+        # subject. It must fit the 40 x 30 mm page and fill a good part of it.
+        doc = read_dxf(result.outputs[0])
+        assert doc.non_empty_layers()
+        assert 20.0 <= doc.width_mm <= 40.7 and 15.0 <= doc.height_mm <= 30.7
+    else:
+        _check_output(result.outputs[0], target, px, mm)
     assert result.outputs[0].parent == tmp_path
     assert result.outputs[0].stem == Path(fixtures[source]).stem
+
+
+def test_traced_picture_to_dxf_is_at_page_scale(fixtures, tmp_path):
+    """Tone layers cover the whole picture, so their DXF extent is the page:
+    this pins the millimetre scale of a traced picture exactly."""
+    opts = ConvertOptions(dpi=300.0)
+    opts.engrave = EngraveSettings(mode="tone", prep=PrepSettings(auto_levels=False, width_mm=40.0))
+    opts.engrave.tone.resolution = 4
+    out = convert_file(fixtures["png"], "dxf", tmp_path, opts).outputs[0]
+    _check_output(out, "dxf", None, (40.0, 30.0))
 
 
 def test_pixel_content_survives_png_to_jpeg(fixtures, tmp_path):

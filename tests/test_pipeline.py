@@ -191,8 +191,8 @@ def test_engrave_refuses_oversized_job(astronaut):
 
 
 def test_engrave_full_size_sanity():
-    img = Image.fromarray(skdata.astronaut())  # 512 x 512, default settings
-    doc = engrave(img, EngraveSettings())
+    img = Image.fromarray(skdata.astronaut())  # 512 x 512, default tone settings
+    doc = engrave(img, EngraveSettings(mode="tone"))
     assert doc.width_mm == pytest.approx(101.6)
     assert len(doc.non_empty_layers()) >= 4
     assert doc.node_count > 1000
@@ -954,3 +954,160 @@ def test_outline_option_through_engrave_with_curves_off_gives_polylines(camera):
     s = _outlined("tone", curves=False)
     doc = engrave(camera, s)
     assert not any(sub.curved for sub in doc.layers[-1].subpaths)
+
+
+# --------------------------------------------------------------------------
+# clean lines mode (the default style)
+# --------------------------------------------------------------------------
+CLEAN_MODELS = Path(r"L:\_scratch\greylayers\models\all")
+
+
+@pytest.fixture
+def models(monkeypatch):
+    """The subject-finder and edge-finder models, or skip."""
+    from universalconvert import neural, subject
+
+    missing = [n for n in (neural.MODEL_FILE, subject.MODEL_FILE) if not (CLEAN_MODELS / n).is_file()]
+    if missing:
+        pytest.skip(f"model file(s) {', '.join(missing)} not found in {CLEAN_MODELS}")
+    monkeypatch.setenv(neural.MODELS_ENV, str(CLEAN_MODELS))
+    neural._clear_cache()
+    subject._reset()
+    yield
+    neural._clear_cache()
+    subject._reset()
+
+
+def _clean_settings(width_mm: float = 50.0, **clean) -> EngraveSettings:
+    s = EngraveSettings(prep=PrepSettings(width_mm=width_mm))
+    for k, v in clean.items():
+        setattr(s.clean, k, v)
+    return s
+
+
+def test_clean_is_the_default_mode_and_engrave_follows_it(models, astronaut):
+    from universalconvert.palette import layer_colors
+
+    s = _clean_settings()
+    assert s.mode == "clean" and EngraveSettings().mode == "clean"
+    doc = engrave(astronaut, s, title="astro")
+    assert doc.title == "astro" and doc.meta["mode"] == "clean" and doc.meta["subject"] == "found"
+    assert [l.name for l in doc.layers] == ["Main lines", "Features", "Outline"]
+    assert all(l.mode == "line" for l in doc.layers)
+    assert [l.color for l in doc.layers] == layer_colors(3)
+    assert doc.layers[-1].color == (0, 0, 0)  # the outline is the darkest layer
+    assert len({l.color for l in doc.layers}) == 3 and doc.problems() == []
+    x0, y0, x1, y1 = doc.bbox()
+    assert x0 >= 0 and y0 >= 0 and x1 <= 50.0 + 1e-9 and y1 <= 50.0 + 1e-9
+
+
+def test_clean_mode_prepares_at_its_own_resolution_and_hands_over_the_aligned_picture(monkeypatch, astronaut):
+    from universalconvert.palette import layer_colors
+    from universalconvert.prep import prepare_rgb, to_grey
+
+    seen = {}
+    real = pipeline._clean.trace_clean
+
+    def spy(prepared, settings, rgb, colors=()):
+        seen.update(prepared=prepared, settings=settings, rgb=rgb, colors=list(colors))
+        return real(prepared, settings, rgb, colors)
+
+    monkeypatch.setattr(pipeline._clean, "trace_clean", spy)
+    s = _clean_settings(resolution=6.0, subject_only=False)
+    s.prep.auto_levels = False  # so the grey and colour pictures can be compared directly
+    s.tone.resolution = 20.0   # ignored in clean mode
+    s.lines.resolution = 15.0  # so is this
+    engrave(astronaut, s)
+    p = seen["prepared"]
+    assert p.px_per_mm == 6.0 and p.grey.shape == (300, 300)
+    assert seen["settings"] is s.clean
+    assert np.array_equal(seen["rgb"], prepare_rgb(astronaut, s.prep, 6.0))
+    assert np.abs(to_grey(Image.fromarray(seen["rgb"])) - p.grey).max() < 0.02
+    assert seen["colors"] == layer_colors(3) and len(set(seen["colors"])) == 3
+
+
+def test_clean_mode_without_any_model_still_traces_and_says_so(monkeypatch, tmp_path, astronaut):
+    from universalconvert import neural, subject
+
+    monkeypatch.setenv(neural.MODELS_ENV, str(tmp_path))
+    if subject.model_path() is not None:
+        pytest.skip("a subject model is installed in the package's own models folder")
+    subject._reset()
+    doc = engrave(astronaut, _clean_settings())
+    assert doc.meta["subject"] == "whole page" and subject.MODEL_FILE in doc.meta["subject_note"]
+    assert "Outline" not in [l.name for l in doc.layers] and doc.problems() == []
+    assert doc.meta["engine"] == "classic"
+
+
+def test_clean_mode_resolution_and_size_limit(astronaut):
+    s = _clean_settings(resolution=50.0)
+    s.prep.width_mm = 5000.0
+    with pytest.raises(SettingsError, match="too large"):
+        engrave(astronaut, s)
+
+
+def test_clean_settings_are_validated(astronaut):
+    with pytest.raises(SettingsError, match="detail"):
+        engrave(astronaut, _clean_settings(detail=1.5))
+
+
+def _clean_doc() -> Document:
+    """A clean-lines document with all three layers, one of them filled, built by hand."""
+    def ring(cx, cy, r):
+        t = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        return Subpath(np.column_stack([cx + r * np.cos(t), cy + r * np.sin(t)]), closed=True)
+
+    lines = Layer("Main lines", (0, 160, 255), "line", [Subpath(np.array([[5.0, 5.0], [30.0, 6.0]]))],
+                  {"kind": "clean", "part": "lines"})
+    feats = Layer("Features", (0, 224, 0), "fill", [ring(15, 15, 3)],
+                  {"kind": "clean", "part": "features", "tone": 0.08})
+    outline = Layer("Outline", (0, 0, 0), "line", [ring(20, 25, 12)], {"kind": "clean", "part": "outline"})
+    return Document(40.0, 40.0, [lines, feats, outline], meta={"mode": "clean"})
+
+
+def test_layer_sheet_lists_clean_layers_with_line_and_fill_and_darkness_only_for_fills():
+    sheet = layer_sheet(_clean_doc(), "boat.jpg")
+    rows = {name: next(ln for ln in sheet.splitlines() if ln[:2].isdigit() and name in ln)
+            for name in ("Main lines", "Features", "Outline")}
+    assert " Line " in rows["Main lines"] and " Line " in rows["Outline"] and " Fill " in rows["Features"]
+    assert "92%" in rows["Features"]
+    assert "%" not in rows["Main lines"] and "%" not in rows["Outline"], "line layers have no darkness figure"
+    assert "#00a0ff" in rows["Main lines"] and " 14 " in rows["Main lines"] + " "
+    assert "#000000" in rows["Outline"] and " 00 " in rows["Outline"] + " "
+    assert "Layers: 3" in sheet
+
+
+def test_export_of_a_clean_document_in_every_format(tmp_path):
+    doc = _clean_doc()
+    settings = ExportSettings(formats=["svg", "dxf", "pdf"], split_layers=True, preview_png=True)
+    files = export_document(doc, tmp_path, "boat", settings, source_name="boat.jpg")
+    names = {p.name for p in files}
+    assert {"boat.svg", "boat.dxf", "boat.pdf", "boat.layers.txt", "boat.preview.png"} <= names
+    assert {f"boat.layer{n:02d}.svg" for n in (1, 2, 3)} <= names
+    svg = read_svg(tmp_path / "boat.svg")
+    assert {l.color: l.mode for l in svg.non_empty_layers()} == {
+        (0, 160, 255): "line", (0, 224, 0): "fill", (0, 0, 0): "line"}
+    assert len(read_dxf(tmp_path / "boat.dxf").non_empty_layers()) == 3
+    # the simulation: the filled feature burns almost black, the outline black, the rest is bare
+    sim = render_tone(doc, 10.0, stroke_mm=0.3)
+    assert sim[150, 150] < 0.15           # inside the filled feature at (15, 15) mm
+    assert sim[130, 200] < 0.1            # on the outline, 12 mm above its centre (20, 25)
+    assert sim[395, 395] == pytest.approx(1.0)  # bare corner
+
+
+def test_clean_features_can_be_filled_through_engrave(models, astronaut):
+    doc = engrave(astronaut, _clean_settings(fill_features=True))
+    feats = next(l for l in doc.layers if l.name == "Features")
+    assert feats.mode == "fill" and feats.meta["tone"] == 0.08 and feats.subpaths
+    assert all(sub.closed for sub in feats.subpaths) and doc.problems() == []
+
+
+def test_engrave_then_export_clean_round_trip(models, astronaut, tmp_path):
+    doc = engrave(astronaut, _clean_settings())
+    export_document(doc, tmp_path, "astro", ExportSettings(formats=["svg", "dxf"]), source_name="astro.png")
+    svg = read_svg(tmp_path / "astro.svg")
+    assert len(svg.non_empty_layers()) == len(doc.non_empty_layers())
+    assert {l.color for l in svg.non_empty_layers()} == {l.color for l in doc.non_empty_layers()}
+    assert svg.width_mm == pytest.approx(50.0, abs=0.01)
+    sheet = (tmp_path / "astro.layers.txt").read_text(encoding="utf-8")
+    assert "Outline" in sheet and "Tone " not in sheet

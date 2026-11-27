@@ -19,17 +19,44 @@ switches to millimetres.
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-This downloads and converts the neural model (`packaging\fetch_model.py`;
-pass `-ModelSource FILE` to use a copy you already have), freezes the app with
-PyInstaller and wraps it with Inno Setup 6 (which must be installed). It needs
-the build extras: `uv pip install -e ".[dev,build]"`. The result is
-`dist\UniversalConvert-Setup-<version>.exe`, about 225 MB, most of it the
-neural model and its runtime.
+This gets the three bundled models ready (`packaging\fetch_model.py`, see
+below), freezes the app with PyInstaller and wraps it with Inno Setup 6 (which
+must be installed). It needs the build extras:
+`uv pip install -e ".[dev,build]"`. The result is
+`dist\UniversalConvert-Setup-<version>.exe`, a few hundred MB, most of it the
+models and their runtime.
+
+To build without downloading the models, pass `-ModelSource` a folder that
+holds any of the original files, and whatever is found there is used:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -ModelSource C:\models
+```
+
+The folder may hold `edge_detection_dexined_2024sep.onnx`, `u2netp.onnx`,
+`isnet-general-use.onnx`, `LICENSE-U2Net.txt` and `LICENSE-ISNet.txt`. Anything
+missing is downloaded. `-ModelSource` can still be the single DexiNed file, as
+before. Every model is checked against its expected SHA-256 and the build stops
+if one is wrong. A model already prepared in `packaging\models` is not fetched
+again.
+
 It installs for the current user without an administrator prompt, and adds a
 desktop icon, a Start-menu entry and an uninstaller. The installer is not
 code-signed, so Windows shows an "unknown publisher" warning on other PCs.
 The app needs the Microsoft Edge WebView2 Runtime, which is part of Windows 11
 and most Windows 10 PCs; the installer says so if it is missing.
+
+## Bundled models
+
+The app carries three neural networks, all run on your own PC. They are
+copied into the installed app's `models` folder, and their licences are in
+`THIRD-PARTY-NOTICES.txt`.
+
+| Model | What it does | Size | Licence |
+|---|---|---|---|
+| DexiNed (edge finder, OpenCV's published copy) | follows the outlines of objects | 140 MB | MIT |
+| U2-Net small, `u2netp` | finds the main subject (a small network) | 4.6 MB | Apache 2.0 |
+| IS-Net general use, `isnet-general-use` | finds the main subject (a larger network) | 179 MB | Apache 2.0 |
 
 ## What converts to what
 
@@ -59,6 +86,10 @@ uconvert convert drawing.dxf --to svg --dxf-unit in
 ```
 
 ```powershell
+uconvert engrave portrait.jpg --width 4in
+```
+
+```powershell
 uconvert engrave portrait.jpg --mode tone --width 4in --levels 6 --formats svg,dxf,pdf --preview
 ```
 
@@ -79,6 +110,11 @@ one file. `--save-preset FILE` and `--preset FILE` store and reuse settings.
 
 ## Engraving output
 
+* **Clean lines** (`--mode clean`, the default style): only the main subject
+  of the picture, drawn as its outline, the outlines of its features and its
+  main lines, with no shading. The app finds the subject with the two bundled
+  subject-finder models. If neither can run, the whole picture is traced
+  instead and the app says so.
 * **Tone layers**: the picture is split into a chosen number of greys. Each
   grey becomes filled shapes in its own colour, lightest first, with black as
   the darkest. The lightest grey is bare material and is not in the file.

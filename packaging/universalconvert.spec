@@ -16,9 +16,15 @@ for pkg in ("pypdfium2", "pypdfium2_raw", "pi_heif", "resvg_py", "ezdxf", "onnxr
     binaries += b
     hiddenimports += h
 datas += collect_data_files("universalconvert", includes=["app/static/*"])
-# The neural edge finder's model, prepared by fetch_model.py. Without it the
-# app still works and offers only the classic line finder.
-for name in ("dexined_float.onnx", "LICENSE-DexiNed.txt"):
+# The bundled models and their licences, prepared by fetch_model.py: the
+# neural edge finder (DexiNed) and the two subject finders (U2-Net small and
+# IS-Net). Without the edge finder the app offers only the classic line
+# finder; without the subject finders it cannot pick out the main subject.
+for name in (
+    "dexined_float.onnx", "LICENSE-DexiNed.txt",
+    "u2netp.onnx", "LICENSE-U2Net.txt",
+    "isnet-general-use.onnx", "LICENSE-ISNet.txt",
+):
     model_file = os.path.join(HERE, "models", name)
     if os.path.exists(model_file):
         datas.append((model_file, os.path.join("universalconvert", "models")))

@@ -148,6 +148,7 @@
       <div class="eng-settings" id="eng-settings">
         <fieldset class="group">
           <legend>Style</legend>
+          <label class="check"><input type="radio" name="e-mode" value="clean"> <span>Clean lines</span></label>
           <label class="check"><input type="radio" name="e-mode" value="tone"> <span>Tone layers</span></label>
           <label class="check"><input type="radio" name="e-mode" value="hatch"> <span>Hatch lines</span></label>
           <label class="check"><input type="radio" name="e-mode" value="lines"> <span>Line drawing</span></label>
@@ -164,6 +165,24 @@
             <div class="inline"><input type="number" id="e-height" min="0.01" step="any"> <span class="unit-label"></span></div>
           </div>
           <p class="hint">The picture keeps its proportions.</p>
+        </fieldset>
+
+        <fieldset class="group" id="grp-clean">
+          <legend>Clean lines</legend>
+          <div class="field-stack">
+            <label class="check"><input type="checkbox" id="e-subject"> <span>Subject only (leave out the background)</span></label>
+            <p id="e-subject-reason" class="hint" hidden></p>
+          </div>
+          <div class="slider-row">
+            <label for="e-cdetail">Lines inside the subject</label>
+            <input type="range" id="e-cdetail" min="0" max="100" step="1">
+            <output for="e-cdetail" id="e-cdetail-out"></output>
+          </div>
+          <label class="check"><input type="checkbox" id="e-coutline"> <span>Outline the subject</span></label>
+          <label class="check"><input type="checkbox" id="e-features"> <span>Draw windows and other dark features</span></label>
+          <label class="check indent"><input type="checkbox" id="e-fillfeat"> <span>Fill them in solid</span></label>
+          <label class="check"><input type="checkbox" id="e-merge-doubles"> <span>Merge doubled lines</span></label>
+          <label class="check"><input type="checkbox" id="e-straighten"> <span>Straighten nearly straight lines</span></label>
         </fieldset>
 
         <fieldset class="group" id="grp-bands">
@@ -239,7 +258,7 @@
             <input type="range" id="e-detail" min="0" max="100" step="1">
             <output for="e-detail" id="e-detail-out"></output>
           </div>
-          <div class="slider-row">
+          <div class="slider-row" id="row-localc">
             <label for="e-localc">Local contrast</label>
             <input type="range" id="e-localc" min="0" max="100" step="1">
             <output for="e-localc" id="e-localc-out"></output>

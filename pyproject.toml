@@ -1,6 +1,6 @@
 [project]
 name = "universalconvert"
-version = "0.1.0"
+version = "0.2.0"
 description = "File conversion for images, documents and vector drawings, with layered vector output for laser engraving."
 readme = "README.md"
 requires-python = ">=3.12"

@@ -18,6 +18,30 @@ ROOT = "universalconvert"
 SKIP = {"pytest", "pyinstaller", "pyinstaller-hooks-contrib", "hatchling", "pip", "setuptools", "wheel"}
 
 
+#: The models bundled as data, keyed by the name in their LICENSE-<name>.txt
+#: file: (what it is, who made it, where it comes from, its licence).
+MODELS = {
+    "DexiNed": (
+        "DexiNed (neural edge-finder model, bundled as data)",
+        "Xavier Soria Poma and others; the file is OpenCV's published copy",
+        "https://huggingface.co/opencv/edge_detection_dexined",
+        "MIT License",
+    ),
+    "U2Net": (
+        "U2-Net small, u2netp (subject-finder model, bundled as data)",
+        "Xuebin Qin and others",
+        "https://github.com/xuebinqin/U-2-Net",
+        "Apache License 2.0",
+    ),
+    "ISNet": (
+        "IS-Net general use (subject-finder model, bundled as data)",
+        'Xuebin Qin and others, from "Highly Accurate Dichotomous Image Segmentation"',
+        "https://github.com/xuebinqin/DIS",
+        "Apache License 2.0",
+    ),
+}
+
+
 def canon(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -97,10 +121,12 @@ def main() -> int:
             lines += ["(This package ships no licence file; see its home page.)", ""]
         for fname, text in texts:
             lines += [f"--- {fname} ---", text.rstrip(), ""]
-    # Bundled data files that carry their own licence (the neural model).
+    # Bundled data files that carry their own licence (the models).
     for extra in sorted((Path(__file__).parent / "models").glob("LICENSE-*.txt")):
         name = extra.stem.replace("LICENSE-", "")
-        lines += ["=" * 78, f"{name} (neural edge-finder model, bundled as data)", "=" * 78, "",
+        what, made_by, source, licence = MODELS.get(
+            name, (f"{name} (model, bundled as data)", "see the licence text", "see the licence text", "see below"))
+        lines += ["=" * 78, what, f"Made by: {made_by}", f"From: {source}", f"Licence: {licence}", "=" * 78, "",
                   extra.read_text(encoding="utf-8", errors="replace").rstrip(), ""]
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"wrote {out} ({out.stat().st_size // 1024} KB); packages without a licence file: {missing or 'none'}")

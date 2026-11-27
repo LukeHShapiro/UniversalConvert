@@ -21,7 +21,7 @@ from universalconvert.app import server as srv
 from universalconvert.settings import EngraveSettings
 
 STATIC = Path(srv.STATIC_DIR)
-LASER_TARGETS_IN_ORDER = ["laser:tone", "laser:hatch", "laser:lines", "laser:regions", "laser:outline"]
+LASER_TARGETS_IN_ORDER = ["laser:clean", "laser:tone", "laser:hatch", "laser:lines", "laser:regions", "laser:outline"]
 NEURAL_MODELS = Path(r"L:\_scratch\greylayers\models\dexined")
 
 
@@ -135,6 +135,14 @@ def png_info(data_url: str):
     img = Image.open(io.BytesIO(base64.b64decode(data_url.split(",", 1)[1])))
     img.load()
     return img
+
+
+def tone_dict() -> dict:
+    """Default settings in tone mode: the default style is now clean lines,
+    which needs the line and subject finders; these tests are about the window."""
+    s = EngraveSettings().to_dict()
+    s["mode"] = "tone"
+    return s
 
 
 # --------------------------------------------------------------------------
@@ -320,7 +328,7 @@ def test_describe_a_folder_of_real_files(client, samples):
     assert photo["error"] is None
     assert "jpeg" not in photo["targets"]
     assert "svg" not in photo["targets"] and "dxf" not in photo["targets"]
-    assert photo["targets"][-5:] == LASER_TARGETS_IN_ORDER
+    assert photo["targets"][-6:] == LASER_TARGETS_IN_ORDER
     assert {"png", "webp", "pdf"} <= set(photo["targets"])
 
     assert files["small.png"]["detail"] == "300 x 200 px"
@@ -328,7 +336,7 @@ def test_describe_a_folder_of_real_files(client, samples):
 
     pdf = files["scan.pdf"]
     assert (pdf["kind"], pdf["format"], pdf["detail"], pdf["frames"]) == ("pdf", "PDF", "8.50 x 11.00 in, 2 pages", 2)
-    assert pdf["targets"][-5:] == LASER_TARGETS_IN_ORDER
+    assert pdf["targets"][-6:] == LASER_TARGETS_IN_ORDER
     assert "svg" not in pdf["targets"] and "pdf" not in pdf["targets"] and "png" in pdf["targets"]
 
     svg = files["logo.svg"]
@@ -541,7 +549,7 @@ def test_preview_every_mode_and_view(client, samples, mode, view):
 
 
 def test_preview_layer_colours_match_the_layer_list(client, samples):
-    settings = EngraveSettings().to_dict()
+    settings = tone_dict()
     settings["prep"]["width_mm"] = 40.0
     data = client.ok("POST", "/api/engrave/preview", {
         "path": str(samples / "photo.jpg"), "settings": settings, "view": "colors", "max_px": 400})
@@ -551,7 +559,7 @@ def test_preview_layer_colours_match_the_layer_list(client, samples):
 
 
 def test_preview_never_exceeds_the_settings_own_resolution_and_sizes_follow_height(client, samples):
-    settings = EngraveSettings().to_dict()
+    settings = tone_dict()
     settings["prep"]["height_mm"] = 20.0
     settings["tone"]["resolution"] = 2.0
     data = client.ok("POST", "/api/engrave/preview", {
@@ -591,18 +599,18 @@ def test_preview_caches_the_decoded_picture(client, app, samples, monkeypatch):
     monkeypatch.setattr(raster_io, "load_image", counting)
     path = samples / "photo.jpg"
     for width in (30.0, 40.0, 50.0):
-        s = EngraveSettings().to_dict()
+        s = tone_dict()
         s["prep"]["width_mm"] = width
         client.ok("POST", "/api/engrave/preview", {"path": str(path), "settings": s, "max_px": 300})
     assert len(calls) == 1
     path.write_bytes(path.read_bytes() + b"\x00")          # changed file: decoded again
     time.sleep(0.01)
-    client.ok("POST", "/api/engrave/preview", {"path": str(path), "settings": EngraveSettings().to_dict(), "max_px": 300})
+    client.ok("POST", "/api/engrave/preview", {"path": str(path), "settings": tone_dict(), "max_px": 300})
     assert len(calls) == 2
 
 
 def test_preview_of_a_pdf_page(client, samples):
-    s = EngraveSettings().to_dict()
+    s = tone_dict()
     s["prep"]["width_mm"] = 50.0
     data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "scan.pdf"), "frame": 1, "settings": s, "max_px": 300})
     assert abs(data["width_mm"] / data["height_mm"] - 8.5 / 11) < 0.01
@@ -611,7 +619,7 @@ def test_preview_of_a_pdf_page(client, samples):
 
 
 def test_preview_does_not_change_the_callers_settings(client, samples):
-    s = EngraveSettings().to_dict()
+    s = tone_dict()
     before = json.dumps(s, sort_keys=True)
     client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s, "max_px": 200})
     assert json.dumps(s, sort_keys=True) == before
@@ -990,3 +998,212 @@ def test_the_window_offers_the_outline_checkbox_in_the_greys_group():
     assert 'id="e-outline-regions"' in grey_group and "Draw lines around the grey areas" in grey_group
     assert "band.outline = $('#e-outline-regions').checked" in js
     assert "$('#e-outline-regions').checked = !!band.outline" in js
+
+
+# --------------------------------------------------------------------------
+# clean lines: the default style
+# --------------------------------------------------------------------------
+ALL_MODELS = Path(r"L:\_scratch\greylayers\models\all")
+
+
+@pytest.fixture
+def clean_models(monkeypatch):
+    """The line finder and the subject finder, as the engine finds them."""
+    from universalconvert import subject
+
+    for name in (neural.MODEL_FILE, subject.MODEL_FILE):
+        if not (ALL_MODELS / name).is_file():
+            pytest.skip(f"the model {name} is not in {ALL_MODELS}")
+    monkeypatch.setenv(neural.MODELS_ENV, str(ALL_MODELS))
+    try:
+        import onnxruntime  # noqa: F401
+    except ImportError:
+        pytest.skip("onnxruntime is not installed")
+
+
+def clean_dict(width_mm=40.0, **clean) -> dict:
+    s = EngraveSettings().to_dict()
+    s["mode"] = "clean"
+    s["prep"]["width_mm"] = width_mm
+    s["clean"].update(clean)
+    return s
+
+
+@pytest.fixture
+def dark_block(tmp_path):
+    """A white page with one black rectangle: 200 x 120 of 600 x 400 pixels,
+    so 10 % of the page is dark."""
+    img = Image.new("RGB", (600, 400), (255, 255, 255))
+    img.paste((0, 0, 0), (200, 140, 400, 260))
+    path = tmp_path / "block.png"
+    img.save(path)
+    return path
+
+
+def ink_fraction(data_url: str) -> float:
+    grey = np.asarray(png_info(data_url).convert("L"))
+    return float((grey < 128).mean())
+
+
+def test_clean_is_the_default_and_the_first_laser_choice():
+    assert EngraveSettings().mode == "clean"
+    assert srv.LASER_TARGETS[0] == "laser:clean"
+    assert list(srv.LASER_TARGETS) == LASER_TARGETS_IN_ORDER
+
+
+def test_state_has_the_subject_block(client, monkeypatch):
+    from universalconvert import subject
+
+    monkeypatch.setattr(subject, "available", lambda: False)
+    monkeypatch.setattr(subject, "unavailable_reason", lambda: "The subject model was not found.")
+    assert client.ok("GET", "/api/state")["subject"] == {
+        "available": False, "reason": "The subject model was not found."}
+    monkeypatch.setattr(subject, "available", lambda: True)
+    monkeypatch.setattr(subject, "unavailable_reason", lambda: None)
+    assert client.ok("GET", "/api/state")["subject"] == {"available": True, "reason": None}
+
+    def broken():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(subject, "available", broken)       # a failing check must not break the page
+    block = client.ok("GET", "/api/state")["subject"]
+    assert block["available"] is False and block["reason"]
+
+
+def test_state_subject_block_matches_the_finder(client, clean_models):
+    from universalconvert import subject
+
+    block = client.ok("GET", "/api/state")["subject"]
+    assert set(block) == {"available", "reason"}
+    assert block["available"] is True and subject.available() is True
+    assert block["reason"] is None
+
+
+def test_clean_settings_are_refused_in_plain_words(client, samples):
+    photo = str(samples / "photo.jpg")
+    for clean, word in (({"detail": 3}, "detail"), ({"merge_doubles_mm": -1}, "merge_doubles_mm"),
+                        ({"straighten_mm": 99}, "straighten_mm"), ({"feature_darkness": 1.5}, "feature_darkness")):
+        status, data = client.post("/api/convert", {"jobs": [{"path": photo, "target": "laser:clean", "engrave": {"clean": clean}}]})
+        assert status == 400 and word in data["error"], (clean, data)
+        status, data = client.post("/api/engrave/preview", {"path": photo, "settings": {"mode": "clean", "clean": clean}})
+        assert status == 400 and word in data["error"], (clean, data)
+
+
+def test_prefs_keep_the_clean_settings(client):
+    s = EngraveSettings()
+    s.clean.subject_only = False
+    s.clean.detail = 0.0
+    s.clean.fill_features = True
+    s.clean.merge_doubles_mm = 0.0
+    s.clean.straighten_mm = 0.0
+    client.ok("POST", "/api/prefs", {"engrave": s.to_dict()})
+    again = client.ok("GET", "/api/prefs")["engrave"]
+    assert again["mode"] == "clean" and again["clean"] == s.to_dict()["clean"]
+    assert client.post("/api/prefs", {"engrave": {"clean": {"detail": 2}}})[0] == 400
+
+
+def test_clean_notes_come_from_the_engine_document():
+    def doc(**meta):
+        return type("Doc", (), {"meta": meta})()
+
+    assert srv._doc_notes(doc(subject_note="No subject was found.", engine_note="Classic lines were used.")) == [
+        "No subject was found.", "Classic lines were used."]
+    assert srv._doc_notes(doc(subject_note="Same.", engine_note="Same.")) == ["Same."]
+    assert srv._doc_notes(doc()) == []
+
+
+def test_convert_batch_clean_lines_writes_an_svg_of_the_right_size(client, samples, tmp_path, clean_models):
+    out = tmp_path / "clean"
+    engrave = {"prep": {"width_mm": 50.0}, "clean": {"resolution": 6.0}, "export": {"formats": ["svg"], "sidecar": True}}
+    jobs = [{"path": str(samples / "photo.jpg"), "target": "laser:clean", "engrave": engrave}]
+    item = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(out)})["batch"])["items"][0]
+    assert item["status"] == "done", item
+    svg = next(Path(p) for p in item["outputs"] if p.endswith(".svg"))
+    w, h, n = svg_layers(svg)
+    assert abs(w - 50.0) < 0.01 and abs(h - 50.0 * 400 / 600) < 0.05
+    assert 1 <= n <= 3                                     # main lines, features, outline
+    sheet = next(Path(p) for p in item["outputs"] if p.endswith(".txt")).read_text(encoding="utf-8")
+    assert f"Layers: {n}" in sheet
+
+
+def test_clean_preview_of_a_real_photo(client, samples, clean_models):
+    path = str(samples / "photo.jpg")
+    s = clean_dict(width_mm=60.0)
+    for view in ("result", "colors"):
+        data = client.ok("POST", "/api/engrave/preview", {"path": path, "settings": s, "view": view, "max_px": 600})
+        img = png_info(data["image"])
+        assert max(img.size) <= 605 and abs(img.width / img.height - 1.5) < 0.02
+        assert data["width_mm"] == pytest.approx(60.0) and abs(data["width_mm"] / data["height_mm"] - 1.5) < 0.02
+        assert data["layers"] and all(l["mode"] in ("line", "fill") and l["nodes"] > 0 for l in data["layers"])
+        assert {l["name"] for l in data["layers"]} <= {"Main lines", "Features", "Outline"}
+        assert isinstance(data["notes"], list)
+        assert img.mode == ("RGB" if view == "colors" else "L")
+        ink = ink_fraction(data["image"])
+        assert 0.002 < ink < 0.5, ink                        # drawn, and not a black page
+
+
+def test_clean_preview_says_when_the_whole_picture_was_traced(client, samples, tmp_path, monkeypatch):
+    from universalconvert import subject
+
+    monkeypatch.setenv(neural.MODELS_ENV, str(tmp_path))     # no models at all
+    assert not subject.available()
+    s = clean_dict(width_mm=40.0, subject_only=True, detail=0.0)
+    data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"), "settings": s, "max_px": 300})
+    assert data["notes"] and all(isinstance(n, str) and n for n in data["notes"])
+    assert "Outline" not in [l["name"] for l in data["layers"]]    # the whole page has no outline
+    jobs = [{"path": str(samples / "photo.jpg"), "target": "laser:clean",
+             "engrave": {"prep": {"width_mm": 30.0}, "clean": {"detail": 0.0, "resolution": 6.0}, "export": {"formats": ["svg"]}}}]
+    item = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(tmp_path / "o")})["batch"])["items"][0]
+    assert item["status"] == "done" and item["warnings"]      # the same sentence reaches the file list
+
+
+def test_clean_fill_features_draws_the_dark_block_solid(client, dark_block, monkeypatch, tmp_path):
+    """Known answer: 10 % of the page is a black block. Filled, about a tenth
+    of the preview is ink; outlined, only a thin ring of it is."""
+    monkeypatch.setenv(neural.MODELS_ENV, str(tmp_path))     # whole page is the subject; no models needed
+
+    def preview(**clean):
+        s = clean_dict(width_mm=60.0, subject_only=False, detail=0.0, **clean)
+        return client.ok("POST", "/api/engrave/preview", {"path": str(dark_block), "settings": s, "max_px": 600})
+
+    filled = preview(fill_features=True)
+    ringed = preview(fill_features=False)
+    assert [l["mode"] for l in filled["layers"]] == ["fill"]
+    assert [l["mode"] for l in ringed["layers"]] == ["line"]
+    assert ink_fraction(filled["image"]) == pytest.approx(0.10, abs=0.03)
+    assert 0.002 < ink_fraction(ringed["image"]) < 0.06
+
+
+def test_clean_default_settings_preview_a_real_photo(client, samples, clean_models):
+    """The window's first choice, with nothing changed, on a real photograph."""
+    data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"),
+                                                       "settings": EngraveSettings().to_dict(), "max_px": 500})
+    assert data["layers"] and abs(data["width_mm"] / data["height_mm"] - 1.5) < 0.02
+
+
+def test_the_window_offers_the_clean_lines_controls():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    group = html.split('id="grp-clean"', 1)[1].split("</fieldset>", 1)[0]
+    ordered = ["Subject only (leave out the background)", "Lines inside the subject", "Outline the subject",
+               "Draw windows and other dark features", "Fill them in solid", "Merge doubled lines",
+               "Straighten nearly straight lines"]
+    positions = [group.index(t) for t in ordered]
+    assert positions == sorted(positions), "controls are out of order"
+    for control in ("e-subject", "e-cdetail", "e-coutline", "e-features", "e-fillfeat", "e-merge-doubles", "e-straighten"):
+        assert f'id="{control}"' in group, control
+    assert 'class="check indent"' in group and 'id="e-subject-reason"' in group
+    assert 'min="0" max="100"' in group
+    # Clean lines is the first style, and its radio comes before Tone layers
+    assert html.index('name="e-mode" value="clean"') < html.index('name="e-mode" value="tone"')
+    assert "Clean lines" in html
+    assert js.index("'laser:clean': 'Laser: clean lines'") < js.index("'laser:tone'")
+    assert "|| 'clean'" in js
+    # the picture controls that do not apply are hidden for this style, and the grey group is band-only
+    assert "$('#grp-clean').hidden = m !== 'clean'" in js and "$('#row-localc').hidden = m === 'clean'" in js
+    assert "BAND_MODES = ['tone', 'hatch', 'regions']" in js
+    assert 'id="row-localc"' in html and 'id="row-detail"' in html
+    # the settings reach the engine through the same object as every other style
+    for field in ("subject_only", "detail", "outline", "features", "fill_features", "merge_doubles_mm", "straighten_mm"):
+        assert f"cl.{field}" in js, field
+    assert "S.subject" in js and "r.notes" in js

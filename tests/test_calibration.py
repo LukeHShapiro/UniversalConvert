@@ -182,8 +182,17 @@ def test_outline_mode_has_no_card():
         calibration_card(EngraveSettings(mode="outline"))
 
 
+def test_clean_mode_has_no_card():
+    with pytest.raises(ValueError, match="grey levels"):
+        calibration_card(EngraveSettings(mode="clean"))
+    # clean is the default style, so default settings have no card either
+    assert EngraveSettings().mode == "clean"
+    with pytest.raises(ValueError, match="grey levels"):
+        calibration_card(EngraveSettings())
+
+
 def test_bad_sizes_and_settings_are_refused():
-    s = EngraveSettings()
+    s = EngraveSettings(mode="tone")
     with pytest.raises(ValueError):
         calibration_card(s, swatch_mm=0)
     with pytest.raises(ValueError):
