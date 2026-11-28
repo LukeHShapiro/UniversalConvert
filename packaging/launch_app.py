@@ -9,7 +9,9 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
-from universalconvert.app.shell import main  # noqa: E402
+# ``startup`` uses the standard library only. The window and everything heavy
+# are loaded from inside it, after the checks that must come first.
+from universalconvert.startup import main  # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(main())

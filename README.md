@@ -58,8 +58,8 @@ the app opens by itself. Nothing about the PC or the person is sent, only the
 request for the latest release. Setting the environment variable
 `UNIVERSALCONVERT_NO_UPDATE` to `1` switches this off.
 
-To publish a version: commit, run `packaginguild.ps1`, then
-`packagingelease.ps1`. That pushes the app folder to
+To publish a version: commit, run `packaging\build.ps1`, then
+`packaging\release.ps1`. That pushes the app folder to
 `LukeHShapiro/UniversalConvert` and creates the release `v<version>` with the
 installer and its `.sha256` file.
 

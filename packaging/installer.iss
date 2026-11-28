@@ -3,7 +3,7 @@
 ; AppVersion with /D.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.2"
+  #define AppVersion "0.3.3"
 #endif
 #ifndef SourceDir
   #error SourceDir must be passed with /DSourceDir=...
@@ -33,7 +33,14 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ; Two installers (two copies of the app both handing over) never run at once.
+; NEVER RENAME: every installed copy of the app looks for exactly this name to
+; know that an installer is running (update.SETUP_MUTEX). The same goes for the
+; /RELAUNCH=1 switch and the installer's file name, which installed copies use.
 SetupMutex=UniversalConvertSetupMutex
+; Windows must not "restart applications" once the files are in place: that step
+; holds the app's files for a moment, and the copy of the app opened by [Run]
+; below could not load them. [Run] reopens the app instead.
+RestartApplications=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -60,10 +67,12 @@ StatusExtractFiles=Installing {#AppName}. This takes about a minute.
 Type: files; Name: "{app}\_internal\universalconvert\models\dexined_float.onnx"
 
 [Run]
-Filename: "{app}\UniversalConvert.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent; Check: not RelaunchRequested
+; --after-install tells the app that the installer opened it: it then waits for
+; the installer to finish before it loads its files.
+Filename: "{app}\UniversalConvert.exe"; Parameters: "--after-install"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent; Check: not RelaunchRequested
 ; After a self-update the app started this installer with /RELAUNCH=1: open the app again.
 ; The entry above is left out then, so the app is never started twice.
-Filename: "{app}\UniversalConvert.exe"; Flags: nowait; Check: RelaunchRequested
+Filename: "{app}\UniversalConvert.exe"; Parameters: "--after-install"; Flags: nowait; Check: RelaunchRequested
 
 [Code]
 function RelaunchRequested: Boolean;

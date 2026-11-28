@@ -71,6 +71,8 @@ def updates(tmp_path, monkeypatch):
     monkeypatch.setenv("UNIVERSALCONVERT_UPDATES_DIR", str(folder))
     monkeypatch.delenv("UNIVERSALCONVERT_NO_UPDATE", raising=False)
     monkeypatch.delenv("UNIVERSALCONVERT_UPDATE_FORCE", raising=False)
+    # Whether a real installer happens to be running on this PC must not change a test.
+    monkeypatch.setattr(update, "installer_running", lambda: False)
     return folder
 
 
@@ -264,12 +266,14 @@ def test_download_bad_checksum_file(updates):
 
 
 def test_download_disk_space(updates, monkeypatch):
-    monkeypatch.setattr(update.shutil, "disk_usage",
+    import shutil  # the updater imports it only when it downloads
+
+    monkeypatch.setattr(shutil, "disk_usage",
                         lambda p: types.SimpleNamespace(total=1, used=1, free=2 * len(BODY) - 1))
     op = download_opener()
     assert update.download(make_release(), opener=op) is None
     assert op.requests == []
-    monkeypatch.setattr(update.shutil, "disk_usage",
+    monkeypatch.setattr(shutil, "disk_usage",
                         lambda p: types.SimpleNamespace(total=1, used=1, free=2 * len(BODY)))
     assert update.download(make_release(), opener=download_opener()) is not None
 
@@ -384,7 +388,8 @@ def test_install_pending_builds_exact_arguments(monkeypatch, tmp_path):
     exe = tmp_path / "UniversalConvert-Setup-0.4.0.exe"
     assert update.install_pending(exe) is True
     args, kw = calls[0]
-    assert args == [str(exe), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH=1"]
+    assert args == [str(exe), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+                    "/NORESTARTAPPLICATIONS", "/RELAUNCH=1"]
     assert "/VERYSILENT" not in args
     assert kw.get("close_fds") is True
     if os.name == "nt":
@@ -755,6 +760,275 @@ def test_installer_script_guards():
     assert "SetupMutex=" in text
     lines = [l for l in text.splitlines() if l.startswith("Filename:") and "skipifsilent" in l]
     assert lines and all("not RelaunchRequested" in l for l in lines)
+
+
+# ------------------------------------------------- a second copy during an install
+
+def age_lock(updates, seconds):
+    lock = updates / "installing.lock"
+    old = time.time() - seconds
+    os.utime(lock, (old, old))
+
+
+def test_second_copy_during_a_long_install_does_not_start_another_installer(updates, monkeypatch):
+    """The installer can take minutes on a slow PC: a copy of the app opened
+    then must exit quietly, not start the installer again or use up an attempt."""
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    assert shell._hand_over_to_pending_update() is True
+    age_lock(updates, update.HANDOVER_WINDOW + 60)
+    monkeypatch.setattr(update, "installer_running", lambda: True)
+    assert shell._hand_over_to_pending_update() is True
+    assert len(calls) == 1
+    assert json.loads((updates / "attempts.json").read_text())["count"] == 1
+
+
+def test_old_lock_with_no_installer_running_lets_the_installer_start_again(updates, monkeypatch):
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    assert shell._hand_over_to_pending_update() is True
+    age_lock(updates, update.HANDOVER_WINDOW + 60)
+    assert shell._hand_over_to_pending_update() is True  # the fixture says: no installer running
+    assert len(calls) == 2
+
+
+def test_an_installer_that_never_finishes_does_not_lock_the_app_out(updates, monkeypatch):
+    """Past INSTALL_WINDOW a running installer no longer turns the app away: the
+    app opens as it is. No second installer is started against the stuck one,
+    no attempt is used up, and nothing re-arms the wait."""
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    assert shell._hand_over_to_pending_update() is True
+    monkeypatch.setattr(update, "installer_running", lambda: True)
+    age_lock(updates, update.INSTALL_WINDOW + 60)
+    assert update.install_in_progress() is False
+    for _ in range(3):
+        assert shell._hand_over_to_pending_update() is False  # the app opens
+        assert update.install_in_progress() is False  # ... and keeps opening
+    assert len(calls) == 1
+    assert json.loads((updates / "attempts.json").read_text())["count"] == 1
+    assert "an installer is already running" in (updates / "update.log").read_text()
+    # Once the stuck installer is gone, the update is tried again.
+    monkeypatch.setattr(update, "installer_running", lambda: False)
+    assert shell._hand_over_to_pending_update() is True
+    assert len(calls) == 2
+
+
+def test_no_installer_is_started_while_one_from_elsewhere_is_running(updates, monkeypatch):
+    """A person runs an installer by hand while a download is waiting: starting
+    the downloaded one too would only make it give up and use up an attempt."""
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    monkeypatch.setattr(update, "installer_running", lambda: True)
+    assert not (updates / "installing.lock").exists()
+    assert shell._hand_over_to_pending_update() is False
+    assert calls == []
+    assert not (updates / "attempts.json").exists() and not (updates / "installing.lock").exists()
+    assert update.pending("0.3.0") is not None  # the download is kept for the next start
+
+
+def test_installed_update_is_tidied_again_when_its_installer_could_not_be_removed(updates, monkeypatch):
+    """The installer's own file is still in use for a moment after it finishes.
+    The note about it stays until the file is really gone."""
+    spy_popen(monkeypatch)
+    path = update.download(make_release(), opener=download_opener())
+    update.install_pending(update.pending("0.3.0"))
+    real_remove = update._remove
+    monkeypatch.setattr(update, "_remove", lambda p: None if p == path else real_remove(p))
+    assert update.pending("0.4.0") is None
+    assert path.exists() and (updates / "pending.json").exists()
+    assert not (updates / "installing.lock").exists() and not (updates / "attempts.json").exists()
+    monkeypatch.setattr(update, "_remove", real_remove)
+    assert update.pending("0.4.0") is None
+    assert not path.exists() and not (updates / "pending.json").exists()
+
+
+def test_install_in_progress_needs_both_the_lock_and_a_running_installer(updates, monkeypatch):
+    assert update.install_in_progress() is False  # no folder at all
+    updates.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(update, "installer_running", lambda: True)
+    assert update.install_in_progress() is False  # an installer, but not one this app started
+    (updates / "installing.lock").write_text("")
+    assert update.install_in_progress() is True
+    monkeypatch.setattr(update, "installer_running", lambda: False)
+    assert update.install_in_progress() is False
+    monkeypatch.setattr(update, "installer_running", lambda: True)
+    age_lock(updates, update.INSTALL_WINDOW + 1)
+    assert update.install_in_progress() is False
+
+
+def test_a_lock_dated_in_the_future_does_not_keep_the_app_from_opening(updates, monkeypatch):
+    """The PC's clock was set back after an installer was started and cancelled.
+    The lock then looks newer than now for as long as the clock is behind; it
+    must count as old, or every start would exit without doing anything."""
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    assert shell._hand_over_to_pending_update() is True
+    assert len(calls) == 1
+    age_lock(updates, -3600)  # an hour in the future
+    assert update.install_in_progress() is False
+    assert shell._hand_over_to_pending_update() is True
+    assert len(calls) == 2  # the installer really was started again, not just "left to the other copy"
+    age_lock(updates, -3600)
+    assert update.pending("0.3.0") is None  # started twice: from now on the app opens as it is
+
+
+def test_a_lock_made_this_instant_is_young_even_if_it_reads_as_a_hair_in_the_future(updates, monkeypatch):
+    """The file's time and the clock can differ by a rounding step (or the clock
+    was nudged a little): a second copy must still leave the hand-over alone."""
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    assert shell._hand_over_to_pending_update() is True
+    for ahead in (0.000001, 0.02, update.CLOCK_SLACK - 1):
+        age_lock(updates, -ahead)
+        assert update._take_handover_lock(updates) is False
+        assert shell._hand_over_to_pending_update() is True  # exits, leaving it to the first copy
+        monkeypatch.setattr(update, "installer_running", lambda: True)
+        assert update.install_in_progress() is True
+        monkeypatch.setattr(update, "installer_running", lambda: False)
+    assert len(calls) == 1
+    assert json.loads((updates / "attempts.json").read_text())["count"] == 1
+
+
+def test_a_fresh_lock_is_young_every_time(updates):
+    """Not once in four, as it was when a lock read as "0 or older" only."""
+    updates.mkdir(parents=True, exist_ok=True)
+    lock = updates / "installing.lock"
+    for _ in range(300):
+        lock.write_text("")
+        assert update._lock_is_younger_than(updates, update.HANDOVER_WINDOW)
+        lock.unlink()
+
+
+def test_a_read_only_lock_left_behind_is_cleared(updates, monkeypatch):
+    import stat
+
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    updates.mkdir(parents=True, exist_ok=True)
+    lock = updates / "installing.lock"
+    lock.write_text("")
+    age_lock(updates, 3600)
+    os.chmod(lock, stat.S_IREAD)
+    try:
+        assert shell._hand_over_to_pending_update() is True
+        assert len(calls) == 1  # the installer was started: the old lock did not stand in the way
+    finally:
+        if lock.exists():
+            os.chmod(lock, stat.S_IWRITE | stat.S_IREAD)
+
+
+def test_a_lock_that_cannot_be_removed_does_not_keep_the_app_from_opening(updates, monkeypatch):
+    """Held by another program, or protected: every start used to exit as if
+    another copy were installing, for ever and without a word."""
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    lock = updates / "installing.lock"
+    lock.write_text("")
+    age_lock(updates, 3600)
+    real_remove = update._remove
+    monkeypatch.setattr(update, "_remove", lambda p: None if p == lock else real_remove(p))
+    for _ in range(3):
+        assert shell._hand_over_to_pending_update() is False  # the app opens
+    assert calls == [] and not (updates / "attempts.json").exists()
+    assert "could not be removed" in (updates / "update.log").read_text()
+    assert update.pending("0.3.0") is not None  # the download is kept
+
+
+def test_a_future_lock_with_an_installer_running_does_not_turn_the_app_away(updates, monkeypatch):
+    calls = spy_popen(monkeypatch)
+    update.download(make_release(), opener=download_opener())
+    assert shell._hand_over_to_pending_update() is True
+    age_lock(updates, -3600)
+    monkeypatch.setattr(update, "installer_running", lambda: True)
+    assert update.install_in_progress() is False
+    assert shell._hand_over_to_pending_update() is False  # the app opens; no second installer
+    assert len(calls) == 1
+
+
+def test_install_in_progress_never_raises(updates, monkeypatch):
+    def boom():
+        raise Boom("x")
+
+    updates.mkdir(parents=True, exist_ok=True)
+    (updates / "installing.lock").write_text("")
+    monkeypatch.setattr(update, "installer_running", boom)
+    assert update.install_in_progress() is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="named mutexes are a Windows thing")
+@pytest.mark.parametrize("handle, last_error, expected", [
+    (None, 2, False),   # no such mutex: no installer
+    (None, 5, True),    # it exists but may not be opened (an installer run as administrator)
+    (1234, 0, True),
+])
+def test_installer_running_reads_the_answer_from_windows(monkeypatch, handle, last_error, expected):
+    import ctypes
+
+    monkeypatch.undo()  # the real function, not the fixture's stand-in
+    closed = []
+
+    class Function:
+        def __init__(self, call):
+            self.call = call
+
+        def __call__(self, *a):
+            return self.call(*a)
+
+    class Kernel32:
+        OpenMutexW = Function(lambda access, inherit, name: handle)
+        CloseHandle = Function(lambda h: closed.append(h))
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: Kernel32())
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: last_error)
+    assert update.installer_running() is expected
+    assert closed == ([handle] if handle else [])
+
+
+def test_importing_the_updater_loads_no_dll():
+    """Start-up imports this module first of all; see the note at its top."""
+    code = (
+        "import sys\n"
+        "before = set(sys.modules)\n"
+        "import universalconvert.update\n"
+        "print(sorted(n for n, m in sys.modules.items() if n not in before\n"
+        "             and (getattr(m, '__file__', None) or '').lower().endswith(('.pyd', '.dll', '.so'))))\n"
+    )
+    import subprocess
+    from pathlib import Path
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent / "src")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+def test_installer_running_is_false_without_an_installer(monkeypatch):
+    monkeypatch.undo()  # the real function, not the fixture's stand-in
+    monkeypatch.setattr(update, "SETUP_MUTEX", "UniversalConvertTestNoSuchMutex")
+    assert update.installer_running() is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="named mutexes are a Windows thing")
+def test_installer_running_sees_a_held_mutex(monkeypatch):
+    import ctypes
+
+    monkeypatch.undo()
+    name = "UniversalConvertTestMutex%d" % os.getpid()
+    monkeypatch.setattr(update, "SETUP_MUTEX", name)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    assert update.installer_running() is False
+    handle = kernel32.CreateMutexW(None, 0, name)
+    try:
+        assert handle
+        assert update.installer_running() is True
+    finally:
+        kernel32.CloseHandle(handle)
+    assert update.installer_running() is False
 
 
 def test_release_script_passes_notes_by_file():

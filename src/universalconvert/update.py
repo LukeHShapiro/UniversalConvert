@@ -16,17 +16,18 @@ redirect target, must be https on github.com, api.github.com or a
 
 from __future__ import annotations
 
-import hashlib
+# Importing this module must not load any DLL: the app's start-up imports it
+# before anything else, possibly while the app's files are still being written
+# or are briefly held by another program. So hashlib, shutil, urllib.request and
+# ctypes (each backed by a .pyd file in the packaged app) are imported inside
+# the functions that need them. tests/test_startup.py checks this.
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urljoin
@@ -51,7 +52,21 @@ _NAME_RE = re.compile(r"^UniversalConvert-Setup-(\d+(?:\.\d+)*)\.exe$")
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)$")
 
-INSTALLER_ARGS = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH=1"]
+INSTALL_WINDOW = 10 * 60  # seconds in which a running installer counts as the one this app started
+# A lock file may look a little newer than "now": the two clocks differ by a
+# rounding step, or the PC's clock was nudged. Up to this many seconds that is
+# normal. Further in the future (the clock was set back) the lock counts as old,
+# or it would keep the app from opening until the clock caught up.
+CLOCK_SLACK = 5.0
+
+# /NORESTARTAPPLICATIONS: Windows must not "restart applications" once the files
+# are in place. That step holds the app's files for a moment, and a copy of the
+# app opened in that moment cannot load them. The installer reopens the app itself.
+INSTALLER_ARGS = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
+                  "/NORESTARTAPPLICATIONS", "/RELAUNCH=1"]
+
+#: The name the installer holds for as long as it runs (SetupMutex in packaging/installer.iss).
+SETUP_MUTEX = "UniversalConvertSetupMutex"
 
 
 @dataclass(frozen=True)
@@ -158,12 +173,14 @@ class _Response:
             pass
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):  # leave redirects to _open
-        return None
-
-
 def default_opener(request, timeout=TIMEOUT):
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):  # leave redirects to _open
+            return None
+
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         r = opener.open(request, timeout=timeout)
@@ -175,6 +192,8 @@ def default_opener(request, timeout=TIMEOUT):
 def _open(url, opener, accept):
     """Open an allowed address, following redirects only to allowed addresses.
     Returns a response with status 200, or raises ValueError / OSError."""
+    import urllib.request
+
     opener = opener or default_opener
     for _ in range(MAX_REDIRECTS + 1):
         if not is_allowed_url(url):
@@ -256,6 +275,8 @@ def check(current_version, opener=None) -> Release | None:
 # download
 
 def _sha256_file(path: Path) -> str:
+    import hashlib
+
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -290,6 +311,9 @@ def _remove_skipped_installers(folder: Path, keep: str) -> None:
 def download(release: Release, opener=None) -> Path | None:
     part = None
     try:
+        import hashlib
+        import shutil
+
         folder = updates_dir()
         if not (MIN_INSTALLER <= release.size <= MAX_INSTALLER):
             _log("update refused: the stated size is not plausible")
@@ -384,9 +408,12 @@ def _read_pending(current_version):
     path = folder / name
     if version <= current:
         _remove(path)
-        _remove(meta_path)
         _remove(folder / "attempts.json")
         _remove(folder / "installing.lock")
+        # The installer's own file cannot be removed while it is still closing.
+        # The note stays until the file is gone, so a later start tries again.
+        if not path.exists():
+            _remove(meta_path)
         return None
     if not path.is_file():
         return None
@@ -431,9 +458,55 @@ def pending(current_version) -> Path | None:
         return None
 
 
+def installer_running() -> bool:
+    """True while the UniversalConvert installer is running on this PC (it holds
+    a named mutex from start to finish). Never raises; False where it cannot tell."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenMutexW.restype = ctypes.c_void_p
+        kernel32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenMutexW(0x00100000, 0, SETUP_MUTEX)  # SYNCHRONIZE
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        return ctypes.get_last_error() == 5  # it exists but may not be opened
+    except Exception:
+        return False
+
+
+def _lock_age(folder: Path) -> float | None:
+    """Seconds since a copy of the app last started the installer, or None."""
+    try:
+        return time.time() - (folder / "installing.lock").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _lock_is_younger_than(folder: Path, window: float) -> bool:
+    """True when the lock exists and was made within the last ``window`` seconds.
+    A lock dated more than CLOCK_SLACK in the future is not young: it is wrong."""
+    age = _lock_age(folder)
+    return age is not None and -CLOCK_SLACK <= age < window
+
+
+def install_in_progress() -> bool:
+    """True while an installer that a copy of this app started is still running:
+    a new copy of the app should then exit without opening. Never raises."""
+    try:
+        return _lock_is_younger_than(updates_dir(create=False), INSTALL_WINDOW) and installer_running()
+    except Exception:
+        return False
+
+
 def _take_handover_lock(folder: Path) -> bool:
-    """True when this process may start the installer; False when another copy of
-    the app did so a moment ago."""
+    """True when this process may start the installer; False when it may not:
+    another copy of the app did so a moment ago, or an old lock is in the way
+    and cannot be removed (install_pending tells the two apart)."""
     lock = folder / "installing.lock"
     for _ in range(2):
         try:
@@ -441,9 +514,10 @@ def _take_handover_lock(folder: Path) -> bool:
             os.close(fd)
             return True
         except FileExistsError:
+            if _lock_is_younger_than(folder, HANDOVER_WINDOW):
+                return False
             try:
-                if time.time() - lock.stat().st_mtime < HANDOVER_WINDOW:
-                    return False
+                os.chmod(lock, 0o600)  # a read-only file cannot be removed on Windows
             except OSError:
                 pass
             _remove(lock)
@@ -451,15 +525,29 @@ def _take_handover_lock(folder: Path) -> bool:
 
 
 def install_pending(path) -> bool:
-    """Start the installer. True also when another copy of the app started it
-    within the last few seconds (this copy should then just exit)."""
+    """Start the installer. True when it was started, and also when another copy
+    of the app started it and it is still at work (this copy should then just
+    exit). False when the app should open as it is.
+
+    An installer is never started while one is running: the second would only
+    give up, and would use up one of the MAX_ATTEMPTS for nothing."""
     lock = None
     try:
         folder = updates_dir()
-        lock = folder / "installing.lock"
+        if installer_running():
+            if _lock_is_younger_than(folder, INSTALL_WINDOW):
+                _log("another copy of the app already started the installer")
+                return True
+            _log("an installer is already running; opening the app as it is")
+            return False
         if not _take_handover_lock(folder):
-            _log("another copy of the app already started the installer")
-            return True
+            if _lock_is_younger_than(folder, HANDOVER_WINDOW):
+                _log("another copy of the app already started the installer")
+                return True
+            # An old lock that cannot be removed must not turn every start away.
+            _log("the lock of an earlier update could not be removed; opening the app as it is")
+            return False
+        lock = folder / "installing.lock"
         flags = 0
         if os.name == "nt":
             flags = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)

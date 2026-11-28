@@ -41,8 +41,10 @@ def _start_update_check() -> None:
         pass
 
 
-def main() -> int:
-    if _hand_over_to_pending_update():
+def main(hand_over: bool = True) -> int:
+    """Open the window. ``hand_over=False`` when the caller (the packaged app's
+    start-up) has already looked for a waiting update."""
+    if hand_over and _hand_over_to_pending_update():
         return 0
 
     import webview
