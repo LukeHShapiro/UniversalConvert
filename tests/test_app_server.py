@@ -21,7 +21,7 @@ from universalconvert.app import server as srv
 from universalconvert.settings import EngraveSettings
 
 STATIC = Path(srv.STATIC_DIR)
-LASER_TARGETS_IN_ORDER = ["laser:clean", "laser:tone", "laser:hatch", "laser:lines", "laser:regions", "laser:outline"]
+LASER_TARGETS_IN_ORDER = ["laser:sketch", "laser:clean", "laser:tone", "laser:hatch", "laser:lines", "laser:regions", "laser:outline"]
 NEURAL_MODELS = Path(r"L:\_scratch\greylayers\models\dexined")
 
 
@@ -328,7 +328,7 @@ def test_describe_a_folder_of_real_files(client, samples):
     assert photo["error"] is None
     assert "jpeg" not in photo["targets"]
     assert "svg" not in photo["targets"] and "dxf" not in photo["targets"]
-    assert photo["targets"][-6:] == LASER_TARGETS_IN_ORDER
+    assert photo["targets"][-7:] == LASER_TARGETS_IN_ORDER
     assert {"png", "webp", "pdf"} <= set(photo["targets"])
 
     assert files["small.png"]["detail"] == "300 x 200 px"
@@ -336,7 +336,7 @@ def test_describe_a_folder_of_real_files(client, samples):
 
     pdf = files["scan.pdf"]
     assert (pdf["kind"], pdf["format"], pdf["detail"], pdf["frames"]) == ("pdf", "PDF", "8.50 x 11.00 in, 2 pages", 2)
-    assert pdf["targets"][-6:] == LASER_TARGETS_IN_ORDER
+    assert pdf["targets"][-7:] == LASER_TARGETS_IN_ORDER
     assert "svg" not in pdf["targets"] and "pdf" not in pdf["targets"] and "png" in pdf["targets"]
 
     svg = files["logo.svg"]
@@ -739,7 +739,7 @@ def test_preview_accepts_every_mode_there_is(client, samples, mode):
                                                                        regions={"levels": 3}), "max_px": 300})
     img = png_info(data["image"])
     assert abs(img.width / img.height - 1.5) < 0.03
-    assert data["layers"]
+    assert bool(data["layers"]) == (mode != "sketch")
 
 
 def test_preview_of_a_line_drawing_shows_both_stroke_layers(client, samples):
@@ -1045,10 +1045,37 @@ def ink_fraction(data_url: str) -> float:
     return float((grey < 128).mean())
 
 
-def test_clean_is_the_default_and_the_first_laser_choice():
+def test_sketch_is_the_default_and_the_first_laser_choice(client):
     assert EngraveSettings().mode == "clean"
-    assert srv.LASER_TARGETS[0] == "laser:clean"
+    assert srv.LASER_TARGETS[0] == "laser:sketch"
     assert list(srv.LASER_TARGETS) == LASER_TARGETS_IN_ORDER
+    state = client.ok("GET", "/api/state")
+    assert state["laser_modes"][0] == "sketch" and state["laser_modes"] == list(srv.LASER_MODES)
+    assert state["default_laser_mode"] == "sketch" == uc_settings.DEFAULT_LASER_MODE
+
+
+def test_sketch_job_writes_one_greyscale_png_at_ten_pixels_per_mm(client, samples, tmp_path):
+    out = tmp_path / "sketch"
+    jobs = [{"path": str(samples / "photo.jpg"), "target": "laser:sketch",
+             "engrave": {"prep": {"width_mm": 40.0}}}]
+    item = client.wait(client.ok("POST", "/api/convert", {"jobs": jobs, "out_dir": str(out)})["batch"])["items"][0]
+    assert item["status"] == "done", item
+    assert len(item["outputs"]) == 1 and item["outputs"][0].endswith(".png")
+    from PIL import Image
+
+    with Image.open(item["outputs"][0]) as im:
+        assert im.mode == "L"
+        w, h = im.size
+    assert abs(w - 400) <= 1 and abs(h - 400 * 400 / 600) <= 1, (w, h)
+    print("sketch png", w, h)
+
+
+def test_sketch_preview_returns_a_picture_and_no_layers(client, samples):
+    data = client.ok("POST", "/api/engrave/preview", {"path": str(samples / "photo.jpg"),
+                     "settings": {"mode": "sketch", "prep": {"width_mm": 40.0}}, "max_px": 300})
+    assert data["image"].startswith("data:image/png;base64,") and data["layers"] == []
+    assert abs(data["width_mm"] - 40.0) < 0.01
+    assert png_info(data["image"]).mode == "L"
 
 
 def test_state_has_the_subject_block(client, monkeypatch):
@@ -1198,7 +1225,15 @@ def test_the_window_offers_the_clean_lines_controls():
     assert html.index('name="e-mode" value="clean"') < html.index('name="e-mode" value="tone"')
     assert "Clean lines" in html
     assert js.index("'laser:clean': 'Laser: clean lines'") < js.index("'laser:tone'")
-    assert "|| 'clean'" in js
+    # Sketch is first and the default; it hides every style group and the file choices
+    assert html.index('name="e-mode" value="sketch"') < html.index('name="e-mode" value="clean"')
+    assert "|| 'sketch'" in js and "'laser:sketch': 'Laser: sketch'" in js
+    assert "$('#grp-files').hidden = sk" in js
+    # a sketch has no layers, so the layers panel is taken away rather than explained
+    assert 'id="eng-layers"' in html and "$('#eng-layers').hidden = sk" in js
+    # the window carries no sentences explaining what its controls do
+    for sentence in ("pencil-like", "One picture, no layers", "keeps its proportions", "Thinner marks", "Leave empty"):
+        assert sentence not in html and sentence not in js, sentence
     # the picture controls that do not apply are hidden for this style, and the grey group is band-only
     assert "$('#grp-clean').hidden = m !== 'clean'" in js and "$('#row-localc').hidden = m === 'clean'" in js
     assert "BAND_MODES = ['tone', 'hatch', 'regions']" in js

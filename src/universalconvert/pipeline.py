@@ -320,8 +320,15 @@ def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> D
     picture into patches first and traces those as tone
     layers (Document.meta["mode"] is "regions"); "lines" draws the picture's
     edges as strokes, and when the document has several layers each gets its
-    own colour."""
+    own colour.
+
+    The "sketch" style makes a picture, not a layered drawing, so it is not
+    traced here: use sketch.make_sketch. Asking for it raises SettingsError."""
     settings.validate()
+    if settings.mode == "sketch":
+        raise SettingsError(
+            "the sketch style makes a picture, not a layered drawing; it has no layers to trace"
+        )
     ppm = _mode_resolution(settings)
     from .prep import page_size_mm
 

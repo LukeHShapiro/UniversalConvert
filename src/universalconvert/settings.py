@@ -333,9 +333,32 @@ class OutlineSettings:
         _check(self.min_length_mm >= 0, f"min_length_mm cannot be negative, got {self.min_length_mm}")
 
 
+@dataclass
+class SketchSettings:
+    """Sketch: the photo as a soft pencil-like picture (a greyscale image, not
+    layers), made from the neural edge finder's own picture of the photo. The
+    laser software engraves it as an image."""
+
+    #: The photo is worked at this many pixels along its shorter side (a 4:3 photo is worked at 800 x 600). Smaller
+    #: gives bolder, softer lines; larger gives thinner, more detailed ones.
+    short_side_px: int = 600
+    #: Pixels per millimetre of the picture that is written.
+    resolution: float = 10.0
+
+    def validate(self) -> None:
+        _check(isinstance(self.short_side_px, int) and 200 <= self.short_side_px <= 4000,
+               f"short_side_px must be a whole number from 200 to 4000, got {self.short_side_px}")
+        _check(1 <= self.resolution <= 50, f"resolution must be between 1 and 50 px/mm, got {self.resolution}")
+
+
 VECTOR_FORMATS = ("svg", "dxf", "pdf")
 #: Every engraving style.
-MODES = ("clean", "tone", "hatch", "outline", "lines", "regions")
+MODES = ("sketch", "clean", "tone", "hatch", "outline", "lines", "regions")
+#: The style the window and the ``engrave`` command start with. It makes a
+#: picture, not layers (see sketch.py).
+DEFAULT_LASER_MODE = "sketch"
+#: Styles that make a picture file instead of a layered drawing.
+PICTURE_MODES = ("sketch",)
 
 
 @dataclass
@@ -387,10 +410,13 @@ class ExportSettings:
 class EngraveSettings:
     """A complete engraving job description; also the preset file format."""
 
-    #: "clean" (the subject as clean lines, no shading; the default), "tone"
-    #: (filled tone layers), "hatch" (line layers), "outline", "lines" (a line
-    #: drawing of the whole photo) or "regions" (flat regions).
-    mode: Literal["clean", "tone", "hatch", "outline", "lines", "regions"] = "clean"
+    #: "sketch" (a soft pencil-like picture, not layers), "clean" (the subject
+    #: as clean lines, no shading), "tone" (filled tone layers), "hatch" (line
+    #: layers), "outline", "lines" (a line drawing of the whole photo) or
+    #: "regions" (flat regions). A settings object starts as "clean"; the
+    #: window and the ``engrave`` command start with DEFAULT_LASER_MODE.
+    mode: Literal["sketch", "clean", "tone", "hatch", "outline", "lines", "regions"] = "clean"
+    sketch: SketchSettings = field(default_factory=SketchSettings)
     clean: CleanSettings = field(default_factory=CleanSettings)
     prep: PrepSettings = field(default_factory=PrepSettings)
     tone: ToneSettings = field(default_factory=ToneSettings)
@@ -402,7 +428,8 @@ class EngraveSettings:
 
     def validate(self) -> None:
         _check(self.mode in MODES, f"mode must be one of {', '.join(MODES)}, got {self.mode!r}")
-        for part in (self.clean, self.prep, self.tone, self.hatch, self.outline, self.lines, self.regions, self.export):
+        for part in (self.sketch, self.clean, self.prep, self.tone, self.hatch, self.outline, self.lines,
+                     self.regions, self.export):
             part.validate()
 
     # -- JSON ----------------------------------------------------------

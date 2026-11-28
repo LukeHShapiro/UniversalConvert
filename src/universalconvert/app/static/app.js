@@ -9,7 +9,7 @@
   var NAMES = {
     png: 'PNG', jpeg: 'JPEG', webp: 'WebP', bmp: 'BMP', tiff: 'TIFF', gif: 'GIF',
     avif: 'AVIF', ico: 'ICO', pdf: 'PDF', svg: 'SVG', dxf: 'DXF',
-    'laser:clean': 'Laser: clean lines', 'laser:tone': 'Laser: tone layers', 'laser:hatch': 'Laser: hatch lines', 'laser:lines': 'Laser: line drawing',
+    'laser:sketch': 'Laser: sketch', 'laser:clean': 'Laser: clean lines', 'laser:tone': 'Laser: tone layers', 'laser:hatch': 'Laser: hatch lines', 'laser:lines': 'Laser: line drawing',
     'laser:regions': 'Laser: flat regions', 'laser:outline': 'Laser: outline'
   };
   var DETAIL_SCALE = { tone: 0.6, hatch: 1.2, regions: 0.6, outline: 0.2 };
@@ -516,6 +516,14 @@
     $('#grp-outline').hidden = m !== 'outline';
     // Lines have their own Detail slider; the picture's smoothing one does not apply.
     $('#row-detail').hidden = !DETAIL_SCALE[m];
+    // Sketch is one picture: no style controls, no file-format choices, no layers.
+    var sk = m === 'sketch';
+    if (sk) ['#grp-clean', '#grp-bands', '#grp-hatch', '#grp-regions', '#grp-lines', '#grp-outline', '#row-localc'].forEach(function (id) { $(id).hidden = true; });
+    $('#grp-files').hidden = sk;
+    // no layers to list: the layers panel goes and the preview takes its room
+    $('#eng-layers').hidden = sk;
+    $('.eng-body').classList.toggle('no-layers', sk);
+    $('#e-look').hidden = sk;
   }
 
   function writeSize() {
@@ -667,7 +675,7 @@
   // Under the preview: which line finder drew it, or why it fell back.
   function showEngineNote(r, view) {
     var text = '';
-    if (view !== 'original' && E.settings.mode === 'clean') {
+    if (view !== 'original' && (E.settings.mode === 'clean' || E.settings.mode === 'sketch')) {
       text = (r.notes || []).join(' ');
     } else if (view !== 'original' && E.settings.mode === 'lines') {
       if (r.engine_note) text = r.engine_note;
@@ -697,7 +705,7 @@
   function runPreview() {
     if (!E.open) return;
     if (E.busy) { E.dirty = true; return; }
-    var view = E.showOriginal ? 'original' : E.look;
+    var view = E.showOriginal ? 'original' : (E.settings.mode === 'sketch' ? 'result' : E.look);
     var key = cacheKey(view);
     for (var i = 0; i < E.cache.length; i++) {
       if (E.cache[i].key === key) { applyPreview(E.cache[i].r, view); setStatus(''); return; }
@@ -721,7 +729,7 @@
   function openEngrave(f) {
     E.row = f;
     var s = withDefaults(clone(S.engDefaults), clone(f.engrave || S.prefs.engrave || {}));
-    s.mode = modeOf(f.target) || 'clean';
+    s.mode = modeOf(f.target) || 'sketch';
     E.settings = normaliseSettings(cleanSettings(s));
     E.seq++;
     E.open = true; E.showOriginal = false; E.look = 'result'; E.wmm = null; E.hmm = null; E.cache = [];

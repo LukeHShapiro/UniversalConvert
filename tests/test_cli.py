@@ -40,7 +40,13 @@ def pics(tmp_path_factory) -> dict[str, Path]:
 
 
 def run(capsys, *argv) -> tuple[int, str, str]:
-    code = main([str(a) for a in argv])
+    args = [str(a) for a in argv]
+    # The engrave tests here are about the layered styles. With no --mode and
+    # no preset the command makes a sketch picture instead (tested in
+    # test_sketch.py), so those calls ask for clean lines by name.
+    if args and args[0] == "engrave" and "--mode" not in args and "--preset" not in args:
+        args[1:1] = ["--mode", "clean"]
+    code = main(args)
     cap = capsys.readouterr()
     return code, cap.out, cap.err
 
@@ -630,7 +636,7 @@ def models(monkeypatch):
     subject._reset()
 
 
-def test_engrave_with_no_mode_and_no_preset_is_clean_lines(capsys, pics, tmp_path, models):
+def test_engrave_in_clean_mode_draws_line_layers(capsys, pics, tmp_path, models):
     preset = tmp_path / "p.json"
     code, out, err = run(capsys, "engrave", pics["png"], "--width", "30mm", "-o", tmp_path / "o",
                          "--save-preset", preset)

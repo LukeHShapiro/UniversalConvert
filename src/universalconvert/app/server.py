@@ -33,14 +33,15 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .. import APP_NAME, __version__, convert, raster_io
-from ..settings import MODES, EngraveSettings, SettingsError
+from .. import sketch
+from ..settings import DEFAULT_LASER_MODE, MODES, EngraveSettings, SettingsError
 
 log = logging.getLogger("universalconvert.app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 #: Engraving styles in the order the window lists them. Any style the engine
 #: gains later is appended, so the list never falls behind settings.MODES.
-_MODE_ORDER = ("clean", "tone", "hatch", "lines", "regions", "outline")
+_MODE_ORDER = ("sketch", "clean", "tone", "hatch", "lines", "regions", "outline")
 LASER_MODES = tuple(m for m in _MODE_ORDER if m in MODES) + tuple(m for m in MODES if m not in _MODE_ORDER)
 LASER_TARGETS = tuple(f"laser:{m}" for m in LASER_MODES)
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -454,12 +455,19 @@ def _run_laser_job(job: dict, folder: Path, item_warnings: list[str]) -> list[st
         settings = copy.deepcopy(base)
         if kind == "pdf" and settings.prep.width_mm is None and settings.prep.height_mm is None:
             settings.prep.width_mm = loaded.image.width * 25.4 / opts.dpi
+        stem = f"{src.stem}-{i + 1:03d}" if len(wanted) > 1 else src.stem
+        if mode == "sketch":
+            sk = sketch.make_sketch(loaded.image, settings)
+            for note in _doc_notes(sk):
+                if note not in item_warnings:
+                    item_warnings.append(note)
+            written.extend(str(p) for p in sketch.write_sketch(sk, folder, stem, settings.export))
+            continue
         doc = engrave(loaded.image, settings, title=src.stem)
         _note_engine(doc)
         for note in _doc_notes(doc):
             if note not in item_warnings:
                 item_warnings.append(note)
-        stem = f"{src.stem}-{i + 1:03d}" if len(wanted) > 1 else src.stem
         paths = export_document(doc, folder, stem, settings.export, source_name=src.name)
         written.extend(str(p) for p in paths)
     return written
@@ -589,6 +597,15 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
             prepared = prepare(image, settings.prep, ppm)
             picture = to_image(prepared.grey, "L")
             width_mm, height_mm = prepared.width_mm, prepared.height_mm
+        elif settings.mode == "sketch":
+            sk = sketch.make_sketch(image, settings)
+            width_mm, height_mm = sk.width_mm, sk.height_mm
+            picture = sk.image
+            notes = _doc_notes(sk)
+            engine = sk.meta.get("engine")
+            engine_note = sk.meta.get("engine_note")
+            if engine == "neural":
+                device = _neural_device
         else:
             doc = engrave(image, settings, title="")
             width_mm, height_mm = doc.width_mm, doc.height_mm
@@ -688,6 +705,8 @@ class AppServer:
             "app": APP_NAME, "version": __version__, "native": self.native,
             "prefs": self.prefs.load(),
             "engrave_defaults": EngraveSettings().to_dict(),
+            "laser_modes": list(LASER_MODES),
+            "default_laser_mode": DEFAULT_LASER_MODE,
             "targets": list(convert.TARGETS),
             "neural": neural_info(),
             "subject": subject_info(),

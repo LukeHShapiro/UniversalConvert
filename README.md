@@ -110,7 +110,11 @@ one file. `--save-preset FILE` and `--preset FILE` store and reuse settings.
 
 ## Engraving output
 
-* **Clean lines** (`--mode clean`, the default style): only the main subject
+* **Sketch** (`--mode sketch`, the default style): a soft pencil-like greyscale
+  picture made from the bundled edge finder's own picture of the photo. It is
+  written as one PNG at the page size, which the laser software engraves as an
+  image. It has no layers, so speed and power are set for the whole picture.
+* **Clean lines** (`--mode clean`): only the main subject
   of the picture, drawn as its outline, the outlines of its features and its
   main lines, with no shading. The app finds the subject with the two bundled
   subject-finder models. If neither can run, the whole picture is traced

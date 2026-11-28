@@ -281,6 +281,9 @@ def _engrave_to_vector(src: Path, kind: str, target: str, out_dir: Path, options
     from .pipeline import engrave, export_document
 
     settings = options.engrave
+    if settings.mode == "sketch":
+        # A sketch is a picture; a vector file needs a drawing, so use clean lines.
+        settings = dataclasses.replace(settings, mode="clean")
     export = _vector_export_settings(options, target)
     for i, n, loaded in _load_frames(src, options):
         s = settings

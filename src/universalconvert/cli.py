@@ -26,10 +26,13 @@
   uconvert info FILE
 
 Rules
-* With no --mode and no preset the style is "clean": the main subject of the
-  picture only, drawn as its outline, the outlines of its features and its
-  main lines, with no shading. A preset's own mode is kept unless --mode says
-  otherwise. ``convert`` of a picture to svg/dxf uses the same default.
+* With no --mode and no preset, ``engrave`` makes a "sketch": a soft
+  pencil-like greyscale picture written as one PNG, which the laser software
+  engraves as an image (no layers, so --formats, --split-layers, --preview
+  and the layer sheet do not apply to it). A preset's own mode is kept unless
+  --mode says otherwise. ``convert`` of a picture to svg/dxf needs a drawing,
+  so it uses "clean": the main subject only, as its outline, the outlines of
+  its features and its main lines, with no shading.
 * LEN values need a unit ("4in", "100mm", "10cm"); a bare number is an error
   whose message says to add a unit, because guessing inches versus millimetres
   ruins material.
@@ -139,8 +142,8 @@ def _build_parser() -> argparse.ArgumentParser:
     e.add_argument("-o", "--out-dir", metavar="DIR", help="output folder (default: beside each input)")
     e.add_argument("--recursive", action="store_true", help="look inside sub-folders")
     e.add_argument("--preset", metavar="FILE", help="start from saved settings")
-    e.add_argument("--mode", choices=("clean", "tone", "hatch", "outline", "lines", "regions"),
-                   help="engraving style (default: clean, the main subject as clean lines)")
+    e.add_argument("--mode", choices=("sketch", "clean", "tone", "hatch", "outline", "lines", "regions"),
+                   help="engraving style (default: sketch, a soft pencil-like picture written as one PNG)")
     e.add_argument("--width", type=_length, metavar="LEN", help="page width with a unit, e.g. 100mm or 4in")
     e.add_argument("--height", type=_length, metavar="LEN", help="page height with a unit, e.g. 80mm or 3in")
     e.add_argument("--levels", type=int, help="number of greys, 2-16")
@@ -323,10 +326,14 @@ def _apply_engrave_flags(settings: EngraveSettings, args) -> None:
 
 
 def _cmd_engrave(args) -> int:
+    from . import sketch as sketch_style
     from .pipeline import engrave, export_document
+    from .settings import DEFAULT_LASER_MODE
 
     try:
         settings = _load_preset(args.preset)
+        if not args.preset and not args.mode:
+            settings.mode = DEFAULT_LASER_MODE
         _apply_engrave_flags(settings, args)
         settings.validate()
         if args.save_preset:
@@ -346,9 +353,17 @@ def _cmd_engrave(args) -> int:
             if kind not in ("image", "pdf", "svg"):
                 raise ConvertError(f"'{path.name}' is not a picture that can be engraved.")
             loaded = raster_io.load_image(path)
-            doc = engrave(loaded.image, settings, title=path.stem)
             folder = Path(args.out_dir) if args.out_dir else path.parent
-            written = export_document(doc, folder, path.stem, settings.export, source_name=path.name)
+            note = None
+            if settings.mode == "sketch":
+                made = sketch_style.make_sketch(loaded.image, settings)
+                written = sketch_style.write_sketch(made, folder, path.stem, settings.export)
+                note = made.meta.get("engine_note")
+            else:
+                doc = engrave(loaded.image, settings, title=path.stem)
+                written = export_document(doc, folder, path.stem, settings.export, source_name=path.name)
+                if settings.mode == "clean" and settings.clean.subject_only:
+                    note = doc.meta.get("subject_note")
         except (ConvertError, SettingsError, raster_io.ImageReadError, raster_io.ImageWriteError,
                 VectorReadError, ValueError, OSError) as exc:
             _report_failure(path, exc)
@@ -362,8 +377,8 @@ def _cmd_engrave(args) -> int:
             _out(f"wrote {out}")
         if not written:
             _out(f"skipped {path} (output already exists)")
-        if settings.mode == "clean" and settings.clean.subject_only and doc.meta.get("subject_note"):
-            _out(f"note: {path.name}: {doc.meta['subject_note']}")
+        if note:
+            _out(f"note: {path.name}: {note}")
     return 1 if failed else 0
 
 
@@ -375,7 +390,7 @@ def _cmd_card(args) -> int:
         settings = _load_preset(args.preset)
         if args.mode:
             settings.mode = args.mode
-        elif settings.mode in ("outline", "clean"):  # these have no grey levels to calibrate
+        elif settings.mode in ("outline", "clean", "sketch"):  # these have no grey levels to calibrate
             settings.mode = "tone"
         if args.levels is not None:
             settings.tone.levels = args.levels

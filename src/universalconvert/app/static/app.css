@@ -259,6 +259,8 @@ progress::-moz-progress-bar { background: var(--accent); }
   flex: 1 1 auto; min-height: 0;
   display: grid; grid-template-columns: 300px minmax(0, 1fr) 240px; grid-template-rows: minmax(0, 1fr);
 }
+.eng-body.no-layers { grid-template-columns: 300px minmax(0, 1fr); }
+.eng-layers[hidden] { display: none; }
 .eng-settings, .eng-layers { overflow-y: auto; padding: 16px 24px; }
 .eng-settings { border-right: 1px solid var(--border); }
 .eng-layers { border-left: 1px solid var(--border); }
@@ -309,6 +311,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 /* ---- narrow windows ---- */
 @media (max-width: 1000px) {
   .eng-body { grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 130px; }
+  .eng-body.no-layers { grid-template-columns: 260px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   .eng-layers { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); }
   .layer-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px 16px; }
 }

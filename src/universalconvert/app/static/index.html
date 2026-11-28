@@ -110,7 +110,7 @@
       <span id="o-resize-label">Make pictures smaller than</span>
       <div class="inline" role="group" aria-labelledby="o-resize-label">
         <input type="number" id="o-maxw" min="1" step="1" placeholder="Width" aria-label="Maximum width in pixels"> <span class="hint">by</span>
-        <input type="number" id="o-maxh" min="1" step="1" placeholder="Height" aria-label="Maximum height in pixels"> <span class="hint">pixels. Leave empty to keep the size.</span>
+        <input type="number" id="o-maxh" min="1" step="1" placeholder="Height" aria-label="Maximum height in pixels"> <span class="hint">pixels</span>
       </div>
 
       <span></span>
@@ -148,6 +148,7 @@
       <div class="eng-settings" id="eng-settings">
         <fieldset class="group">
           <legend>Style</legend>
+          <label class="check"><input type="radio" name="e-mode" value="sketch"> <span>Sketch</span></label>
           <label class="check"><input type="radio" name="e-mode" value="clean"> <span>Clean lines</span></label>
           <label class="check"><input type="radio" name="e-mode" value="tone"> <span>Tone layers</span></label>
           <label class="check"><input type="radio" name="e-mode" value="hatch"> <span>Hatch lines</span></label>
@@ -164,7 +165,6 @@
             <label for="e-height">Height</label>
             <div class="inline"><input type="number" id="e-height" min="0.01" step="any"> <span class="unit-label"></span></div>
           </div>
-          <p class="hint">The picture keeps its proportions.</p>
         </fieldset>
 
         <fieldset class="group" id="grp-clean">
@@ -206,7 +206,6 @@
           <div class="field-stack">
             <label for="e-minfeat">Smallest detail</label>
             <div class="inline"><input type="number" id="e-minfeat" min="0" step="any"> <span class="unit-label"></span></div>
-            <p class="hint">Thinner marks are dropped. 0 keeps everything.</p>
           </div>
         </fieldset>
 
@@ -290,7 +289,7 @@
           </div>
         </fieldset>
 
-        <fieldset class="group">
+        <fieldset class="group" id="grp-files">
           <legend>Files to make</legend>
           <label class="check"><input type="checkbox" id="e-fmt-svg"> <span>SVG</span></label>
           <label class="check"><input type="checkbox" id="e-fmt-dxf"> <span>DXF</span></label>
@@ -319,7 +318,7 @@
         <p id="e-engine-note" class="hint center" role="status" hidden></p>
       </div>
 
-      <div class="eng-layers">
+      <div class="eng-layers" id="eng-layers">
         <h3>Layers</h3>
         <p id="e-layers-note" class="hint"></p>
         <ol id="e-layers" class="layer-list"></ol>
