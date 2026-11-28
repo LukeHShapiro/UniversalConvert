@@ -166,6 +166,9 @@ class ToneSettings(_FilledBandSettings):
     #: material. 2 greys then give one black layer. "auto" decides by looking
     #: at the picture.
     picture: str = "auto"
+    #: A logo with more than 2 greys: leave the large fills (the letters) as
+    #: bare material, so only the small light details keep their grey.
+    keep_letters_empty: bool = True
 
     def validate(self) -> None:
         super().validate()

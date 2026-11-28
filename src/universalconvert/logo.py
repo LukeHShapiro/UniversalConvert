@@ -20,6 +20,14 @@ splits the picture by that.
   and makes an ordinary Tone layers document from it: ``levels`` greys, split
   at even steps of strength, lightest layer first and the darkest in black.
   With 2 greys that is one black layer of the ink.
+* ``large_fills`` finds the letters: with more than 2 greys the pale and warm
+  fills inside the outlines would be burned as light greys, so unless
+  ``ToneSettings.keep_letters_empty`` is off, every pixel of a large fill area
+  (a connected area that is not ink, with strength 0.06 or more, at least 30
+  percent the size of the largest such area; a lone area is large by
+  definition) is set to strength 0 first and stays bare material at any number
+  of greys. Small light details, such as the shading inside a glass, keep
+  their grey. Not used with ``prep.invert``.
 * ``smooth_keeping_corners`` rounds off stair steps and wobble in each
   outline before curves are fitted, but leaves real corners sharp.
 
@@ -76,7 +84,9 @@ _LOGO_BLUR_PX = 0.45         # of a source pixel
 _LOGO_MIN_SHAPE_PX = 2.0     # of source pixels, each way
 _LOGO_TOL_PX = 0.15         # curve fit tolerance, of a source pixel (a looser fit bows straight edges)
 _LOGO_CORNER_DEG = 35.0      # a turn sharper than this stays a corner in the fitted curves
-_LEVEL_NUDGE = 2e-4          # a flat area exactly on a split goes to the stronger band
+_FILL_MIN_STRENGTH = 0.06    # a pixel that is not ink is a fill from this strength up (white and near-white tints are not)
+_LARGE_FILL_SHARE = 0.30     # a fill area this share of the largest one (or more) is a large fill, a letter (tuned: the narrowest letter of the test logo is 44 %, the shot glass 17 %)
+_LEVEL_NUDGE = 2e-4         # a flat area exactly on a split goes to the stronger band
 # Smoothing (see smooth_keeping_corners); all lengths in source pixels.
 _STEP_PX = 0.5
 _CORNER_REACH_PX = 1.5
@@ -264,6 +274,37 @@ def ink_strength(rgb: np.ndarray) -> np.ndarray:
     dark = luma if light else 1.0 - luma
     strength = np.where(ink, 0.5 + 0.5 * dark, 0.5 * np.minimum(0.98, dark / 0.6))
     return np.clip(strength, 0.0, 1.0).astype(np.float32)
+
+
+def fill_areas(strength: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(labels, sizes) of the fill areas of an ink strength picture. A fill
+    pixel is not ink (strength under 0.5) and has a strength of at least 0.06,
+    so the white ground and near-white tints are not fills. Areas are the
+    connected sets of fill pixels, touching sideways or up and down. ``labels``
+    is an int array (0 = not a fill, 1 .. n = the areas) and ``sizes[k]`` is
+    the pixel count of area k (``sizes[0]`` is not used and is 0)."""
+    s = np.asarray(strength)
+    fill = (s >= _FILL_MIN_STRENGTH) & (s < 0.5)
+    labels, n = ndimage.label(fill)
+    sizes = np.bincount(labels.ravel(), minlength=n + 1)
+    sizes[0] = 0
+    return labels, sizes
+
+
+def large_fills(strength: np.ndarray) -> np.ndarray:
+    """True (h, w) on the large fills of an ink strength picture: the pixels of
+    every fill area (see :func:`fill_areas`) whose size is at least 30 percent
+    of the largest fill area's size, which is how the letters of a logo are told
+    from the small light details (the shading inside a glass). The largest area
+    is therefore always large: a logo with a single fill area has that one
+    large, and one with no fill areas has no large fill at all. Going by size
+    can pick the wrong area now and then."""
+    labels, sizes = fill_areas(strength)
+    if sizes.size < 2 or int(sizes.max()) == 0:
+        return np.zeros(labels.shape, dtype=bool)
+    large = sizes >= _LARGE_FILL_SHARE * int(sizes.max())
+    large[0] = False
+    return large[labels]
 
 
 def is_logo(image: Image.Image, settings: ToneSettings) -> bool:
@@ -458,7 +499,9 @@ def trace_logo(image: Image.Image, prep: PrepSettings, settings: ToneSettings) -
     Crop, rotation and flips of ``prep`` are applied and its page size used;
     transparency goes onto ``prep.background``; the picture is enlarged by a
     whole factor (6000 px over its longer side, 1 to 4, Lanczos); the ink
-    strength (:func:`ink_strength`) is worked out on the enlarged picture,
+    strength (:func:`ink_strength`) is worked out on the enlarged picture, with
+    more than 2 greys and ``settings.keep_letters_empty`` the large fills set to
+    0 (:func:`large_fills`; not when ``prep.invert``),
     turned round (1 - strength) when ``prep.invert``, and blurred by 0.45
     source pixels. When both page sizes are given the picture is centred on
     that page and the rest is bare material. The tonal settings of ``prep`` are
@@ -481,6 +524,8 @@ def trace_logo(image: Image.Image, prep: PrepSettings, settings: ToneSettings) -
     if up > 1:
         pic = np.asarray(Image.fromarray(pic).resize((pw * up, ph * up), Image.LANCZOS))
     strength = ink_strength(pic)
+    if settings.keep_letters_empty and settings.levels > 2 and not prep.invert:
+        strength[large_fills(strength)] = 0.0
     if prep.invert:
         strength = 1.0 - strength
     ih, iw = strength.shape

@@ -3,7 +3,7 @@
 ; AppVersion with /D.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.1"
+  #define AppVersion "0.3.2"
 #endif
 #ifndef SourceDir
   #error SourceDir must be passed with /DSourceDir=...
@@ -54,6 +54,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\UniversalConvert.exe"; Tasks:
 ; Shown on the progress window while files are copied. During a silent update
 ; (the app starts the installer with /SILENT) this is the line the person sees.
 StatusExtractFiles=Installing {#AppName}. This takes about a minute.
+
+; The edge finder shipped under another name up to 0.3.0; remove the old copy (140 MB).
+[InstallDelete]
+Type: files; Name: "{app}\_internal\universalconvert\models\dexined_float.onnx"
 
 [Run]
 Filename: "{app}\UniversalConvert.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent; Check: not RelaunchRequested

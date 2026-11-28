@@ -13,7 +13,7 @@
         [--min-feature LEN] [--outline-regions] [--local-contrast F]
         [--invert] [--centerline]
         [--whole-picture] [--fill-features] [--no-outline] [--keep-doubles]
-        [--no-straighten] [--logo | --photo]
+        [--no-straighten] [--logo | --photo] [--fill-letters]
         [--detail F] [--line-engine {auto,classic,neural}] [--shadows F]
         [--region-size LEN] [--merge F]
         [--formats svg,dxf,pdf] [--split-layers] [--preview] [--no-sheet]
@@ -39,7 +39,9 @@ Rules
   colours burn, and white, pale tints, greys and warm fills stay bare
   material. With 2 greys that is one black layer; with more, lighter layers
   hold the weaker colours. --logo says the picture is a logo, --photo says it
-  is not (so it is split by brightness); give at most one of them.
+  is not (so it is split by brightness); give at most one of them. With more
+  than 2 greys the large fills of a logo (its letters) stay empty; --fill-letters
+  burns them too.
 * LEN values need a unit ("4in", "100mm", "10cm"); a bare number is an error
   whose message says to add a unit, because guessing inches versus millimetres
   ruins material.
@@ -180,6 +182,8 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="tone mode: the picture is a logo (flat artwork); split it by how strongly each colour should burn")
     kind.add_argument("--photo", action="store_true",
                       help="tone mode: the picture is a photograph, not a logo; split it by brightness")
+    e.add_argument("--fill-letters", action="store_true",
+                   help="tone mode: burn the large fills of a logo (its letters) too, instead of leaving them empty")
     e.add_argument("--line-engine",choices=("auto", "classic", "neural"),
                    help="lines mode: what finds the lines")
     e.add_argument("--shadows", type=float, metavar="F",
@@ -317,6 +321,8 @@ def _apply_engrave_flags(settings: EngraveSettings, args) -> None:
         settings.tone.picture = "logo"
     if args.photo:
         settings.tone.picture = "photo"
+    if args.fill_letters:
+        settings.tone.keep_letters_empty = False
     if args.line_engine:
         settings.lines.engine = args.line_engine
     if args.shadows is not None:

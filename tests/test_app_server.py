@@ -1290,3 +1290,72 @@ def test_the_window_offers_the_clean_lines_controls():
     for field in ("subject_only", "detail", "outline", "features", "fill_features", "merge_doubles_mm", "straighten_mm"):
         assert f"cl.{field}" in js, field
     assert "S.subject" in js and "r.notes" in js
+
+
+# --------------------------------------------------------------------------
+# keeping the letters of a logo empty
+# --------------------------------------------------------------------------
+def _flat_logo(path: Path) -> Path:
+    """A teal ring with an orange fill and a green square on white."""
+    ys, xs = np.mgrid[0:200, 0:300]
+    d = np.hypot(xs - 90, ys - 100)
+    img = np.full((200, 300, 3), 255, dtype=np.uint8)
+    img[d < 34] = (250, 190, 110)
+    img[(d >= 36) & (d <= 50)] = (0, 128, 128)
+    img[(xs >= 180) & (xs < 230) & (ys >= 60) & (ys < 110)] = (0, 160, 60)
+    Image.fromarray(img).save(path)
+    return path
+
+
+def test_the_preview_says_whether_the_picture_was_traced_as_a_logo(client, samples, tmp_path):
+    flat = _flat_logo(tmp_path / "flat.png")
+    for picture, path, expected in (("auto", flat, True), ("auto", samples / "photo.jpg", False),
+                                    ("photo", flat, False), ("logo", samples / "photo.jpg", True)):
+        s = EngraveSettings().to_dict()
+        s["mode"] = "tone"
+        s["prep"]["width_mm"] = 40.0
+        s["tone"].update(levels=4, picture=picture)
+        data = client.ok("POST", "/api/engrave/preview", {"path": str(path), "settings": s, "max_px": 300})
+        assert data["logo"] is expected, (picture, path.name)
+    # the original view carries no verdict of its own
+    s = EngraveSettings().to_dict()
+    assert client.ok("POST", "/api/engrave/preview",
+                     {"path": str(flat), "settings": s, "view": "original", "max_px": 200})["logo"] is False
+
+
+def test_the_setting_changes_what_a_logo_preview_burns(client, tmp_path):
+    flat = _flat_logo(tmp_path / "flat.png")
+    sizes = {}
+    for keep in (True, False):
+        s = EngraveSettings().to_dict()
+        s["mode"] = "tone"
+        s["prep"]["width_mm"] = 40.0
+        s["tone"].update(levels=4, picture="logo", keep_letters_empty=keep)
+        data = client.ok("POST", "/api/engrave/preview", {"path": str(flat), "settings": s, "max_px": 300})
+        sizes[keep] = sum(l["nodes"] for l in data["layers"])
+    assert sizes[True] != sizes[False]
+
+
+def test_the_window_has_the_keep_letters_empty_checkbox_shown_only_for_a_tone_logo():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    grey_group = html.split('id="grp-bands"', 1)[1].split("</fieldset>", 1)[0]
+    assert re.search(r'<label[^>]*id="row-letters"[^>]*hidden[^>]*><input type="checkbox" id="e-letters"> '
+                     r'<span>Keep letters empty</span></label>', grey_group)
+    assert html.count("Keep letters empty") == 1
+    assert "$('#e-letters').checked = !!s.tone.keep_letters_empty" in js
+    assert "s.tone.keep_letters_empty = $('#e-letters').checked" in js
+    assert "$('#row-letters').hidden = !(m === 'tone' && E.logo)" in js
+    assert "E.logo = !!r.logo" in js and "E.logo = false" in js
+
+
+def test_the_setting_goes_through_presets_and_saved_preferences(client, tmp_path):
+    s = EngraveSettings()
+    s.tone.keep_letters_empty = False
+    assert EngraveSettings.from_dict(json.loads(json.dumps(s.to_dict()))).tone.keep_letters_empty is False
+    s.save(tmp_path / "p.json")
+    assert EngraveSettings.load(tmp_path / "p.json").tone.keep_letters_empty is False
+    assert EngraveSettings().to_dict()["tone"]["keep_letters_empty"] is True
+    assert client.ok("GET", "/api/state")["engrave_defaults"]["tone"]["keep_letters_empty"] is True
+    client.ok("POST", "/api/prefs", {"engrave": s.to_dict()})
+    assert client.ok("GET", "/api/prefs")["engrave"]["tone"]["keep_letters_empty"] is False

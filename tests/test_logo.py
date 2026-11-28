@@ -80,7 +80,7 @@ def traced(logo_img) -> Document:
 
 @pytest.fixture(scope="module")
 def traced4(logo_img) -> Document:
-    s = _settings(4)
+    s = _settings(4, keep_letters_empty=False)     # these tests are about the greys themselves; the option has its own tests below
     return logo.trace_logo(logo_img, s.prep, s.tone)
 
 
@@ -774,3 +774,145 @@ def test_straight_edges_are_not_bowed_by_the_curve_fit():
     row = cov[int(60 * MM_PER_PX * 16)]
     gap = int((~row[int(95 * MM_PER_PX * 16): int(105 * MM_PER_PX * 16)]).sum()) / (16.0 * MM_PER_PX)   # source pixels
     assert 0.75 <= gap <= 1.25
+
+
+# ------------------------------------------------------- keeping letters empty
+BOX_BAND = (257, 57)     # in the small glass: the darker band (strength about 0.30)
+BOX_PALE = (257, 48)     # in the small glass: the pale shading (strength about 0.17)
+GREEN_SQ = (160, 60)
+
+
+def _paint_letters(ss: int = 8) -> np.ndarray:
+    """A "letter face" (an orange gradient inside a thick teal ring), a small
+    "glass" beside it (a teal box with pale blue shading and a darker blue band
+    inside) and a green square, on white."""
+    ys, xs = np.mgrid[0:H * ss, 0:W * ss]
+    x, y = (xs + 0.5) / ss, (ys + 0.5) / ss
+    img = np.full((H * ss, W * ss, 3), 255.0)
+    cx, cy, r0, r1 = RING
+    d = np.hypot(x - cx, y - cy)
+    t = np.clip((y - (cy - r0)) / (2 * r0), 0, 1)[..., None]
+    grad = (1 - t) * np.array([250.0, 205.0, 125.0]) + t * np.array([250.0, 150.0, 80.0])
+    disc = d < r0 - 2
+    img[disc] = grad[disc]
+    img[(d >= r0) & (d <= r1)] = TEAL
+    img[(x >= 240) & (x < 274) & (y >= 40) & (y < 74)] = TEAL
+    img[(x >= 244) & (x < 270) & (y >= 44) & (y < 70)] = (190, 205, 225)
+    img[(x >= 244) & (x < 270) & (y >= 54) & (y < 60)] = (150, 165, 190)
+    img[(x >= 140) & (x < 180) & (y >= 40) & (y < 80)] = (0, 160, 60)
+    small = img.reshape(H, ss, W, ss, 3).mean(axis=(1, 3))
+    return np.clip(np.rint(small), 0, 255).astype(np.uint8)
+
+
+@pytest.fixture(scope="module")
+def letters_img() -> Image.Image:
+    return Image.fromarray(_paint_letters())
+
+
+def _trace(img: Image.Image, levels: int, **changes) -> Document:
+    s = _settings(levels, picture="logo", **changes)
+    return logo.trace_logo(img, s.prep, s.tone)
+
+
+def test_the_option_is_on_by_default_and_is_a_tone_setting_only():
+    assert ToneSettings().keep_letters_empty is True
+    assert EngraveSettings.from_dict({"tone": {"keep_letters_empty": False}}).tone.keep_letters_empty is False
+    with pytest.raises(SettingsError, match="keep_letters_empty"):
+        EngraveSettings.from_dict({"regions": {"keep_letters_empty": False}})
+    with pytest.raises(SettingsError, match="keep_letters_empty"):
+        EngraveSettings.from_dict({"hatch": {"keep_letters_empty": False}})
+
+
+def test_the_large_fill_stays_empty_in_every_layer_and_the_small_one_keeps_its_grey(letters_img):
+    on = _trace(letters_img, 4)
+    off = _trace(letters_img, 4, keep_letters_empty=False)
+    cx, cy, r0, _ = RING
+    ppm = 8.0
+    yy, xx = np.mgrid[0:int(on.height_mm * ppm), 0:int(on.width_mm * ppm)]
+    face = np.hypot(xx / ppm / MM_PER_PX - cx, yy / ppm / MM_PER_PX - cy) < r0 - 4   # source pixels
+    covs_on = [_coverage(l, on) for l in on.layers]
+    covs_off = [_coverage(l, off) for l in off.layers]
+    # the "letter face" is bare in every layer with the option on, and burned with it off
+    assert not any(c[face].max() > 0.01 for c in covs_on)
+    assert any(c[face].max() > 0.5 for c in covs_off)
+    assert any(_at(c, DISC_LOW) for c in covs_off)
+    # the small glass keeps its grey: the darker band is in the lightest layer, both ways
+    for covs in (covs_on, covs_off):
+        assert _at(covs[0], BOX_BAND) and not _at(covs[1], BOX_BAND) and not _at(covs[2], BOX_BAND)
+        assert not any(_at(c, BOX_PALE) for c in covs)       # the pale shading is too weak to burn at 4 greys
+    # the ink is where it was: teal ring and box, green square, in the darkest layer
+    cx, cy, r0, r1 = RING
+    ring = (cx, cy - (r0 + r1) / 2)
+    for covs in (covs_on, covs_off):
+        assert _at(covs[2], ring) and _at(covs[2], GREEN_SQ)
+    dark_on, dark_off = covs_on[2] > 0.5, covs_off[2] > 0.5
+    assert dark_on.sum() > 1000
+    assert int((dark_on != dark_off).sum()) < 0.005 * dark_on.sum()
+
+
+def test_two_greys_are_not_changed_by_the_option(letters_img):
+    on = _trace(letters_img, 2)
+    off = _trace(letters_img, 2, keep_letters_empty=False)
+    assert len(on.layers) == len(off.layers) == 1
+    assert on.node_count == off.node_count
+    assert np.array_equal(_coverage(on), _coverage(off))
+    assert on.meta == off.meta
+
+
+def test_a_logo_with_no_fills_is_not_changed_by_the_option():
+    ss = 8
+    ys, xs = np.mgrid[0:H * ss, 0:W * ss]
+    x, y = (xs + 0.5) / ss, (ys + 0.5) / ss
+    img = np.full((H * ss, W * ss, 3), 255.0)
+    img[(x >= 140) & (x < 180) & (y >= 40) & (y < 80)] = (0, 160, 60)
+    img[(x >= 60) & (x < 100) & (y >= 100) & (y < 140)] = TEAL
+    pic = Image.fromarray(np.clip(np.rint(img.reshape(H, ss, W, ss, 3).mean(axis=(1, 3))), 0, 255).astype(np.uint8))
+    on, off = _trace(pic, 4), _trace(pic, 4, keep_letters_empty=False)
+    # (enlarging the picture gives the edges a faint halo, a thin fill of its own, so
+    # only the burned ink is compared; the picture as drawn has no fill at all)
+    assert not logo.large_fills(logo.ink_strength(np.asarray(pic))).any()
+    assert len(on.layers) == len(off.layers) == 3 and on.node_count > 0
+    dark_on, dark_off = _coverage(on.layers[2], on) > 0.5, _coverage(off.layers[2], off) > 0.5
+    assert dark_on.sum() > 1000 and int((dark_on != dark_off).sum()) < 0.005 * dark_on.sum()
+
+
+def _areas(*sizes: int, strength: float = 0.3) -> np.ndarray:
+    """A strength picture with one 1-pixel-high bar of fill per size, two
+    clear rows apart."""
+    out = np.zeros((2 * len(sizes) + 1, max(sizes) + 2), dtype=np.float32)
+    for i, n in enumerate(sizes):
+        out[2 * i + 1, 1:1 + n] = strength
+    return out
+
+
+def test_an_area_is_large_from_30_percent_of_the_largest():
+    s = _areas(100, 40, 30, 29, 10)
+    large = logo.large_fills(s)
+    assert [bool(large[2 * i + 1, 1]) for i in range(5)] == [True, True, True, False, False]
+    assert large.sum() == 100 + 40 + 30
+    _, sizes = logo.fill_areas(s)
+    assert sorted(sizes[1:].tolist()) == [10, 29, 30, 40, 100]
+
+
+def test_what_counts_as_a_fill():
+    s = np.zeros((5, 12), dtype=np.float32)
+    s[1, 1:6] = 0.06            # weakest fill
+    s[3, 1:6] = 0.059           # a near-white tint: not a fill
+    s[1, 7:11] = 0.5            # ink: not a fill
+    labels, sizes = logo.fill_areas(s)
+    assert sizes[1:].tolist() == [5]
+    assert logo.large_fills(s)[1, 1:6].all() and not logo.large_fills(s)[3].any() and not logo.large_fills(s)[1, 7:11].any()
+    # touching up and down joins areas, touching only at a corner does not
+    d = np.zeros((4, 4), dtype=np.float32)
+    d[0, 0] = d[1, 1] = 0.3
+    assert logo.fill_areas(d)[1][1:].tolist() == [1, 1]
+    d[1, 0] = 0.3
+    assert logo.fill_areas(d)[1][1:].tolist() == [3]
+
+
+def test_one_fill_area_is_large_and_no_fill_area_gives_nothing():
+    only = np.zeros((6, 6), dtype=np.float32)
+    only[2:4, 2:4] = 0.2
+    assert logo.large_fills(only).sum() == 4
+    assert not logo.large_fills(np.zeros((6, 6), dtype=np.float32)).any()
+    assert not logo.large_fills(np.full((6, 6), 0.9, dtype=np.float32)).any()

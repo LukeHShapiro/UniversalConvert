@@ -146,7 +146,9 @@ one file. `--save-preset FILE` and `--preset FILE` store and reuse settings.
   With 2 greys that gives one black layer; with more greys, lighter layers
   hold the weaker colours. Its outlines are smoothed into clean curves, with
   real corners kept sharp. `--logo` and `--photo` on the command line override
-  the guess.
+  the guess. With more than 2 greys the large fills of a logo, such as its
+  letters, are left empty while small light details keep their grey; the window
+  has a "Keep letters empty" box for this and `--fill-letters` turns it off.
 * **Hatch layers**: each grey becomes parallel lines, closer together where
   the picture is darker.
 * **Outline**: edges of logos and line art as strokes, or the centre line of

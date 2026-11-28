@@ -450,6 +450,7 @@
     $('#e-stack').checked = band.stacking === 'cumulative';
     $('#e-sharp').checked = band.smoothing === 'edge';
     $('#e-outline-regions').checked = !!band.outline;
+    $('#e-letters').checked = !!s.tone.keep_letters_empty;
     if (active !== $('#e-minfeat')) $('#e-minfeat').value = lenToField(band.min_feature_mm);
     $('#e-minfeat').max = lenToField(5);
     if (active !== $('#e-region')) $('#e-region').value = lenToField(s.regions.region_mm);
@@ -514,6 +515,7 @@
     $('#grp-clean').hidden = m !== 'clean';
     $('#row-localc').hidden = m === 'clean';
     $('#grp-bands').hidden = BAND_MODES.indexOf(m) < 0;
+    $('#row-letters').hidden = !(m === 'tone' && E.logo);
     $('#grp-hatch').hidden = m !== 'hatch';
     $('#grp-regions').hidden = m !== 'regions';
     $('#grp-lines').hidden = m !== 'lines';
@@ -560,6 +562,7 @@
       if (steps) band.thresholds = steps.value;
       band.smoothing = $('#e-sharp').checked ? 'edge' : 'blur';
       band.outline = $('#e-outline-regions').checked;
+      if (shown === 'tone') s.tone.keep_letters_empty = $('#e-letters').checked;
       if (source === 'e-minfeat') {
         var mf = parseFloat($('#e-minfeat').value);
         if (mf >= 0) band.min_feature_mm = clamp(Math.round(mf * U() * 1000) / 1000, 0, 5);
@@ -781,7 +784,7 @@
     E.wmm = r.width_mm; E.hmm = r.height_mm;
     setOut('#e-size', fmtLen(r.width_mm) + ' x ' + fmtLen(r.height_mm) + ' ' + unitWord());
     writeSize();
-    if (view !== 'original') renderLayers(r.layers || []);
+    if (view !== 'original') { renderLayers(r.layers || []); E.logo = !!r.logo; showGroups(); }
     showEngineNote(r, view);
     if (E.zoom > ZOOM_MIN) scheduleSharp();
   }
@@ -846,7 +849,7 @@
     s.mode = modeOf(f.target) || 'sketch';
     E.settings = normaliseSettings(cleanSettings(s));
     E.seq++;
-    E.open = true; E.showOriginal = false; E.look = 'result'; E.wmm = null; E.hmm = null; E.cache = [];
+    E.open = true; E.showOriginal = false; E.look = 'result'; E.wmm = null; E.hmm = null; E.cache = []; E.logo = false;
     // A different picture starts at 100%.
     clearTimeout(E.sharpTimer); E.bigTok++;
     E.base = null; E.drag = null; E.zoom = ZOOM_MIN; E.panX = 0; E.panY = 0;

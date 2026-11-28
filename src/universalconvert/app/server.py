@@ -597,6 +597,7 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
     layers: list[dict] = []
     notes: list[str] = []
     engine = engine_note = device = None
+    is_logo = False
     try:
         if view == "original":
             prepared = prepare(image, settings.prep, show_ppm)
@@ -615,6 +616,7 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
             doc = engrave(image, settings, title="")
             width_mm, height_mm = doc.width_mm, doc.height_mm
             engine_note = _note_engine(doc)
+            is_logo = doc.meta.get("subject") == "logo"
             notes = _doc_notes(doc)
             engine = doc.meta.get("engine")
             if engine == "neural":
@@ -644,6 +646,7 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
         "height_mm": height_mm,
         "layers": layers,
         "engine": engine,
+        "logo": is_logo,
         "engine_note": engine_note,
         "notes": notes,
         "device": device,

@@ -730,3 +730,23 @@ def test_card_from_a_clean_preset_falls_back_to_tone(capsys, tmp_path):
     code, out, err = run(capsys, "card", "-o", tmp_path / "c", "--preset", preset)
     assert code == 0, err
     assert read_svg(tmp_path / "c.svg").non_empty_layers()[0].mode == "fill"
+
+
+def test_fill_letters_flag_turns_the_keep_letters_empty_option_off(capsys, pics, tmp_path):
+    from universalconvert import cli
+
+    assert "--fill-letters" in cli.__doc__
+    kept, filled = tmp_path / "kept.json", tmp_path / "filled.json"
+    code, out, err = run(capsys, "engrave", pics["png"], "--mode", "tone", "--width", "30mm", "-o", tmp_path / "a",
+                         "--no-sheet", "--save-preset", kept)
+    assert code == 0, err
+    code, out, err = run(capsys, "engrave", pics["png"], "--mode", "tone", "--width", "30mm", "-o", tmp_path / "b",
+                         "--no-sheet", "--fill-letters", "--save-preset", filled)
+    assert code == 0, err
+    assert EngraveSettings.load(kept).tone.keep_letters_empty is True
+    assert EngraveSettings.load(filled).tone.keep_letters_empty is False
+    # it also overrides a preset that keeps them empty
+    code, out, err = run(capsys, "engrave", pics["png"], "--preset", kept, "--fill-letters", "-o", tmp_path / "c",
+                         "--no-sheet", "--save-preset", tmp_path / "again.json")
+    assert code == 0, err
+    assert EngraveSettings.load(tmp_path / "again.json").tone.keep_letters_empty is False
