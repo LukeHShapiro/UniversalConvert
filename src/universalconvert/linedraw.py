@@ -571,19 +571,18 @@ def trace_line_drawing(
     "shadows", "tone": 0.1}.
 
     Document.meta {"mode": "lines", "detail": ..., "strokes": count,
-    "engine": ..., ["engine_note": ...]}.
+    "engine": ..., ["quality": "fast" | "best" (neural only; what "auto"
+    stood for), "engine_note": ...]}.
     """
     grey = np.asarray(prepared.grey)
     engine, note = _choose_engine(settings, rgb, grey.shape)
     raw: list[_Raw] | None = None
     if engine == "neural":
         try:
-            quality = settings.quality
-            if quality == "auto":
-                # Several zoom levels take about a minute on a processor and a
-                # few seconds on a graphics card, so only use them on the card.
-                quality = "best" if neural.device() == "graphics card" else "fast"
-            prob = neural.edge_strength(np.asarray(rgb), quality)
+            # "auto" is decided by neural from the measured speed of this
+            # machine (several zoom levels only when that is quick enough).
+            used_quality = neural.auto_quality() if settings.quality == "auto" else settings.quality
+            prob = neural.edge_strength(np.asarray(rgb), used_quality)
             raw = _neural_strokes(prob, prepared, settings)
         except Exception as exc:  # noqa: BLE001 - the drawing must still be made
             engine, note = "classic", f"The neural edge finder failed ({exc}). The classic edge finder was used instead."
@@ -629,6 +628,8 @@ def trace_line_drawing(
         "strokes": len(shaped),
         "engine": engine,
     }
+    if engine == "neural":
+        meta["quality"] = used_quality
     if note:
         meta["engine_note"] = note
     return Document(width_mm=prepared.width_mm, height_mm=prepared.height_mm, layers=layers, meta=meta)

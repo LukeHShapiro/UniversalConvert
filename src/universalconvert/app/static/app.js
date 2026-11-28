@@ -384,7 +384,11 @@
 
   // ------------------------------------------------------------------ engraving panel
   var E = { row: null, settings: null, timer: null, busy: false, dirty: false, open: false, showOriginal: false, look: 'result',
-            wmm: null, hmm: null, cache: [], layers: [], seq: 0 };
+            wmm: null, hmm: null, cache: [], layers: [], seq: 0,
+            zoom: 1, panX: 0, panY: 0, base: null, isBase: true, sharpTimer: null, bigTok: 0, drag: null };
+
+  // Preview size asked for by default, the zoom limits and the largest preview the server makes.
+  var BASE_PX = 900, ZOOM_MIN = 1, ZOOM_MAX = 8, ZOOM_STEP = 1.25, MAX_PREVIEW_PX = 4000;
 
   function U() { return S.units === 'mm' ? 1 : MM_PER_IN; }
   function fmtLen(mm) { return S.units === 'mm' ? (Math.round(mm * 10) / 10).toString() : (Math.round(mm / MM_PER_IN * 100) / 100).toString(); }
@@ -652,6 +656,8 @@
 
   function schedulePreview(delay) {
     if (!E.open) return;
+    E.bigTok++;
+    clearTimeout(E.sharpTimer);
     clearTimeout(E.timer);
     setStatus('Updating');
     E.timer = setTimeout(runPreview, delay === undefined ? 300 : delay);
@@ -659,8 +665,115 @@
 
   function cacheKey(view) { return JSON.stringify([E.row.path, cleanSettings(E.settings), view]); }
 
-  function applyPreview(r, view) {
+  // ---- zoom and pan of the preview
+  function stagePad() {
+    var cs = getComputedStyle($('#e-stage'));
+    return { x: (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0),
+             y: (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) };
+  }
+
+  // The size, at 100%, of the picture on show: the first preview's pixels, shrunk to fit the stage.
+  function layoutImage() {
+    var img = $('#e-img'), st = $('#e-stage');
+    if (!E.base || img.hidden || !st.clientWidth) return;
+    var pad = stagePad();
+    var bw = Math.max(1, st.clientWidth - pad.x), bh = Math.max(1, st.clientHeight - pad.y);
+    var fit = Math.min(1, bw / E.base.w, bh / E.base.h);
+    img.style.width = (E.base.w * fit) + 'px';
+    img.style.height = (E.base.h * fit) + 'px';
+  }
+
+  function clampPan() {
+    var img = $('#e-img'), st = $('#e-stage');
+    var mx = Math.max(0, (img.offsetWidth * E.zoom - st.clientWidth) / 2);
+    var my = Math.max(0, (img.offsetHeight * E.zoom - st.clientHeight) / 2);
+    E.panX = clamp(E.panX, -mx, mx);
+    E.panY = clamp(E.panY, -my, my);
+  }
+
+  function applyView() {
+    var img = $('#e-img'), st = $('#e-stage');
+    if (E.zoom <= ZOOM_MIN + 1e-6) { E.zoom = ZOOM_MIN; E.panX = 0; E.panY = 0; }
+    clampPan();
+    img.style.transform = E.zoom === 1 && !E.panX && !E.panY ? '' : 'translate(' + E.panX + 'px, ' + E.panY + 'px) scale(' + E.zoom + ')';
+    setOut('#e-zoom-fit', Math.round(E.zoom * 100) + '%');
+    $('#e-zoom-out').disabled = E.zoom <= ZOOM_MIN;
+    $('#e-zoom-in').disabled = E.zoom >= ZOOM_MAX - 1e-6;
+    st.classList.toggle('zoomed', E.zoom > ZOOM_MIN);
+    st.classList.toggle('dragging', !!E.drag);
+  }
+
+  // Zoom to z, keeping the point at (cx, cy), measured from the stage's centre, where it is.
+  function zoomTo(z, cx, cy) {
+    if (!E.open) return;
+    z = clamp(z, ZOOM_MIN, ZOOM_MAX);
+    var k = z / E.zoom;
+    E.panX = cx - (cx - E.panX) * k;
+    E.panY = cy - (cy - E.panY) * k;
+    E.zoom = z;
+    applyView();
+    scheduleSharp();
+  }
+
+  function resetView() {
+    E.zoom = ZOOM_MIN; E.panX = 0; E.panY = 0; E.drag = null;
+    applyView();
+    scheduleSharp();
+  }
+
+  function stagePoint(ev) {
+    var st = $('#e-stage'), r = st.getBoundingClientRect();
+    return { x: ev.clientX - r.left - st.clientLeft - st.clientWidth / 2,
+             y: ev.clientY - r.top - st.clientTop - st.clientHeight / 2 };
+  }
+
+  // The preview size the current zoom needs, in pixels along the longer side.
+  function neededPx() {
+    var st = $('#e-stage');
+    var want = Math.max(st.clientWidth, st.clientHeight) * E.zoom * (window.devicePixelRatio || 1);
+    return Math.min(MAX_PREVIEW_PX, Math.ceil(want / 100) * 100);
+  }
+
+  // The size to ask the server for when the settings change.
+  function previewPx() { return E.zoom > ZOOM_MIN ? Math.max(BASE_PX, neededPx()) : BASE_PX; }
+
+  function currentView() { return E.showOriginal ? 'original' : (E.settings.mode === 'sketch' ? 'result' : E.look); }
+
+  function scheduleSharp() {
+    clearTimeout(E.sharpTimer);
+    if (!E.open) return;
+    E.sharpTimer = setTimeout(sharpen, 350);
+  }
+
+  // Once the zoom is still: if the picture on show has fewer pixels than the stage
+  // is showing, ask for a larger one and swap it in. One request at a time.
+  function sharpen() {
+    if (!E.open || E.busy || !E.base) return;
     var img = $('#e-img');
+    if (img.hidden || !img.naturalWidth) return;
+    var view = currentView(), key = cacheKey(view), entry = null;
+    for (var i = 0; i < E.cache.length; i++) if (E.cache[i].key === key) entry = E.cache[i];
+    if (!entry) return;
+    var need = neededPx();
+    var showing = Math.max(img.offsetWidth, img.offsetHeight) * E.zoom * (window.devicePixelRatio || 1);
+    if (entry.asked >= need || Math.max(img.naturalWidth, img.naturalHeight) >= showing) return;
+    var tok = ++E.bigTok, seq = E.seq;
+    api.post('/api/engrave/preview', { path: E.row.path, frame: 0, settings: cleanSettings(E.settings), view: view, max_px: need }).then(function (r) {
+      if (tok !== E.bigTok || seq !== E.seq || !E.open || cacheKey(view) !== key) return;
+      entry.r = r; entry.asked = need;
+      var pre = new Image();
+      var swap = function () {
+        if (tok !== E.bigTok || seq !== E.seq || !E.open || cacheKey(currentView()) !== key) return;
+        applyPreview(r, view, need);
+      };
+      pre.src = r.image;
+      if (pre.decode) pre.decode().then(swap, swap); else swap();
+    }, function () { /* the picture on show stays; nothing to report */ });
+  }
+
+  function applyPreview(r, view, asked) {
+    var img = $('#e-img');
+    E.isBase = !asked || asked <= BASE_PX;
     img.src = r.image;
     img.hidden = false;
     $('#e-empty').hidden = true;
@@ -670,6 +783,7 @@
     writeSize();
     if (view !== 'original') renderLayers(r.layers || []);
     showEngineNote(r, view);
+    if (E.zoom > ZOOM_MIN) scheduleSharp();
   }
 
   // Under the preview: which line finder drew it, or why it fell back.
@@ -705,19 +819,19 @@
   function runPreview() {
     if (!E.open) return;
     if (E.busy) { E.dirty = true; return; }
-    var view = E.showOriginal ? 'original' : (E.settings.mode === 'sketch' ? 'result' : E.look);
+    var view = currentView();
     var key = cacheKey(view);
     for (var i = 0; i < E.cache.length; i++) {
-      if (E.cache[i].key === key) { applyPreview(E.cache[i].r, view); setStatus(''); return; }
+      if (E.cache[i].key === key) { applyPreview(E.cache[i].r, view, E.cache[i].asked); setStatus(''); return; }
     }
     E.busy = true; E.dirty = false;
-    var seq = E.seq;
-    api.post('/api/engrave/preview', { path: E.row.path, frame: 0, settings: cleanSettings(E.settings), view: view, max_px: 900 }).then(function (r) {
+    var seq = E.seq, px = previewPx();
+    api.post('/api/engrave/preview', { path: E.row.path, frame: 0, settings: cleanSettings(E.settings), view: view, max_px: px }).then(function (r) {
       // A slow line drawing may finish after the panel was closed and opened for another picture.
       if (seq !== E.seq) return;
-      E.cache.push({ key: key, r: r });
+      E.cache.push({ key: key, r: r, asked: px });
       if (E.cache.length > 8) E.cache.shift();
-      if (E.open) applyPreview(r, view);
+      if (E.open) applyPreview(r, view, px);
     }, function (e) {
       if (seq === E.seq) $('#e-error').textContent = e.message;
     }).then(function () {
@@ -733,6 +847,11 @@
     E.settings = normaliseSettings(cleanSettings(s));
     E.seq++;
     E.open = true; E.showOriginal = false; E.look = 'result'; E.wmm = null; E.hmm = null; E.cache = [];
+    // A different picture starts at 100%.
+    clearTimeout(E.sharpTimer); E.bigTok++;
+    E.base = null; E.drag = null; E.zoom = ZOOM_MIN; E.panX = 0; E.panY = 0;
+    $('#e-img').style.width = ''; $('#e-img').style.height = '';
+    applyView();
     $('#e-toggle').textContent = 'Show original';
     $('#e-toggle').setAttribute('aria-pressed', 'false');
     document.querySelector('input[name="e-look"][value="result"]').checked = true;
@@ -795,6 +914,74 @@
         if (d && !d.error) { f.detail = d.detail; if (f.el) f.el.querySelector('.detail').textContent = d.detail; }
       });
     }, function () {});
+  }
+
+  function wireZoom() {
+    var st = $('#e-stage'), img = $('#e-img');
+    img.addEventListener('load', function () {
+      if (E.isBase || !E.base) E.base = { w: img.naturalWidth, h: img.naturalHeight };
+      layoutImage();
+      applyView();
+    });
+    // The preview area changes size when the window does, and also when the
+    // layers panel comes or goes with the style, so watch the area itself.
+    var relayout = function () {
+      if (!E.open) return;
+      layoutImage(); applyView(); scheduleSharp();
+    };
+    if (window.ResizeObserver) new ResizeObserver(relayout).observe(st);
+    else window.addEventListener('resize', relayout);
+    $('#e-zoom-in').addEventListener('click', function () { zoomTo(E.zoom * ZOOM_STEP, 0, 0); });
+    $('#e-zoom-out').addEventListener('click', function () { zoomTo(E.zoom / ZOOM_STEP, 0, 0); });
+    $('#e-zoom-fit').addEventListener('click', resetView);
+
+    st.addEventListener('wheel', function (ev) {
+      if (img.hidden) return;
+      ev.preventDefault();
+      var dy = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaY;
+      var p = stagePoint(ev);
+      zoomTo(E.zoom * Math.pow(ZOOM_STEP, -clamp(dy, -120, 120) / 100), p.x, p.y);
+    }, { passive: false });
+
+    st.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== 0 || E.zoom <= ZOOM_MIN || img.hidden) return;
+      E.drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, px: E.panX, py: E.panY };
+      try { st.setPointerCapture(ev.pointerId); } catch (e) { /* the drag still works inside the stage */ }
+      applyView();
+      ev.preventDefault();
+      st.focus({ preventScroll: true });
+    });
+    st.addEventListener('pointermove', function (ev) {
+      if (!E.drag || ev.pointerId !== E.drag.id) return;
+      E.panX = E.drag.px + (ev.clientX - E.drag.x);
+      E.panY = E.drag.py + (ev.clientY - E.drag.y);
+      applyView();
+    });
+    var endDrag = function (ev) {
+      if (!E.drag || ev.pointerId !== E.drag.id) return;
+      E.drag = null;
+      applyView();
+    };
+    st.addEventListener('pointerup', endDrag);
+    st.addEventListener('pointercancel', endDrag);
+    st.addEventListener('lostpointercapture', endDrag);
+    st.addEventListener('dblclick', function () { resetView(); });
+
+    st.addEventListener('keydown', function (ev) {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || img.hidden) return;
+      var k = ev.key, step = 40, handled = true;
+      if (k === '+' || k === '=') zoomTo(E.zoom * ZOOM_STEP, 0, 0);
+      else if (k === '-' || k === '_') zoomTo(E.zoom / ZOOM_STEP, 0, 0);
+      else if (k === '0') resetView();
+      else if (E.zoom > ZOOM_MIN && k === 'ArrowLeft') E.panX += step;
+      else if (E.zoom > ZOOM_MIN && k === 'ArrowRight') E.panX -= step;
+      else if (E.zoom > ZOOM_MIN && k === 'ArrowUp') E.panY += step;
+      else if (E.zoom > ZOOM_MIN && k === 'ArrowDown') E.panY -= step;
+      else handled = false;
+      if (!handled) return;
+      ev.preventDefault();
+      applyView();
+    });
   }
 
   function wire() {
@@ -903,6 +1090,7 @@
     document.querySelectorAll('input[name="e-look"]').forEach(function (r) {
       r.addEventListener('change', function () { if (r.checked) { E.look = r.value; schedulePreview(0); } });
     });
+    wireZoom();
     $('#e-done').addEventListener('click', function () { $('#engrave-dlg').close(); });
     $('#e-all').addEventListener('click', useForAll);
     $('#engrave-dlg').addEventListener('close', finishEngrave);

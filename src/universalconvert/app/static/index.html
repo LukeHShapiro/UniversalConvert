@@ -302,6 +302,11 @@
       <div class="eng-preview">
         <div class="eng-toolbar">
           <button type="button" id="e-toggle" class="btn" aria-pressed="false">Show original</button>
+          <div class="zoom-group" role="group" aria-label="Zoom">
+            <button type="button" id="e-zoom-out" class="btn zoom" aria-label="Zoom out" disabled>&minus;</button>
+            <button type="button" id="e-zoom-fit" class="btn zoom pct" aria-label="Fit to window">100%</button>
+            <button type="button" id="e-zoom-in" class="btn zoom" aria-label="Zoom in">+</button>
+          </div>
           <fieldset class="seg" id="e-look">
             <legend class="sr-only">Look of the preview</legend>
             <label><input type="radio" name="e-look" value="result" checked> <span>Engraved look</span></label>
@@ -309,7 +314,7 @@
           </fieldset>
           <span id="e-status" class="e-status" role="status" aria-live="polite"></span>
         </div>
-        <div class="eng-stage" id="e-stage">
+        <div class="eng-stage" id="e-stage" tabindex="0" role="group" aria-label="Preview">
           <img id="e-img" alt="Preview of the engraving" hidden>
           <p id="e-empty" class="muted">Preparing the preview</p>
         </div>

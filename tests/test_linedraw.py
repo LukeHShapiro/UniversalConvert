@@ -487,7 +487,7 @@ def test_neural_thresholds_follow_detail():
 # ================================================================ neural engine
 # These need the DexiNed model; without it they are skipped with the reason.
 
-MODEL_DIR = Path(r"L:\_scratch\greylayers\models\dexined")
+MODEL_DIR = Path(r"L:\_scratch\greylayers\models\all")
 
 
 @pytest.fixture(scope="module")
@@ -583,6 +583,34 @@ def test_auto_engine_uses_the_network_when_it_can(astro1000):
     assert auto.meta["engine"] == "neural" and "engine_note" not in auto.meta
     forced = trace_line_drawing(prep, _neural(), rgb=rgb)
     assert auto.meta["strokes"] == forced.meta["strokes"]
+
+
+def test_line_drawing_auto_quality_follows_the_measured_speed(net_env, monkeypatch):
+    def refuse():
+        raise AssertionError("the speed must not be timed when it is already known")
+
+    monkeypatch.setattr(neural, "_measure_speed", refuse)
+    g = np.full((60, 80), 0.7)
+    g[20:40, 30:50] = 0.1
+    rgb = np.stack([np.rint(g * 255).astype(np.uint8)] * 3, axis=-1)
+    prep = _prepared(g, 10.0)
+    asked: list[str] = []
+    real = neural.edge_strength
+    monkeypatch.setattr(neural, "edge_strength", lambda r, q="best": (asked.append(q), real(r, q))[1])
+    try:
+        for speed, expected in ((20, "best"), (2, "fast")):
+            neural._reset()
+            neural._set_speed(speed)
+            doc = trace_line_drawing(prep, _neural(quality="auto"), rgb=rgb)
+            assert doc.meta["engine"] == "neural" and doc.meta["quality"] == expected, speed
+            assert neural.auto_quality() == expected
+        assert asked == ["best", "fast"]
+        # an explicit quality is passed on as it is
+        asked.clear()
+        doc = trace_line_drawing(prep, _neural(quality="fast"), rgb=rgb)
+        assert asked == ["fast"] and doc.meta["quality"] == "fast"
+    finally:
+        neural._reset()
 
 
 def test_neural_ignores_smooth_mm(astro1000):

@@ -19,7 +19,32 @@ def _file_filters() -> tuple[str, ...]:
     return (f"Files UniversalConvert can open ({patterns})", "All files (*.*)")
 
 
+def _hand_over_to_pending_update() -> bool:
+    """True when a downloaded update was started and this process should exit
+    at once so the installer can replace the app's files. Never raises."""
+    try:
+        from .. import __version__, update
+
+        path = update.pending(__version__)
+        return path is not None and bool(update.install_pending(path))
+    except Exception:
+        return False
+
+
+def _start_update_check() -> None:
+    """Look for a newer version in the background. Never raises."""
+    try:
+        from .. import __version__, update
+
+        update.start_background_check(__version__)
+    except Exception:
+        pass
+
+
 def main() -> int:
+    if _hand_over_to_pending_update():
+        return 0
+
     import webview
     from webview.dom import DOMEventHandler
 
@@ -27,6 +52,7 @@ def main() -> int:
     window = webview.create_window(
         APP_NAME, app.url, width=1100, height=760, min_size=(900, 600), text_select=True,
     )
+    _start_update_check()
 
     def pick_files() -> list[str]:
         chosen = window.create_file_dialog(

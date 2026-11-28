@@ -13,7 +13,7 @@
         [--min-feature LEN] [--outline-regions] [--local-contrast F]
         [--invert] [--centerline]
         [--whole-picture] [--fill-features] [--no-outline] [--keep-doubles]
-        [--no-straighten]
+        [--no-straighten] [--logo | --photo]
         [--detail F] [--line-engine {auto,classic,neural}] [--shadows F]
         [--region-size LEN] [--merge F]
         [--formats svg,dxf,pdf] [--split-layers] [--preview] [--no-sheet]
@@ -33,6 +33,13 @@ Rules
   --mode says otherwise. ``convert`` of a picture to svg/dxf needs a drawing,
   so it uses "clean": the main subject only, as its outline, the outlines of
   its features and its main lines, with no shading.
+* In "tone" mode a logo (flat artwork on a plain background) is recognised
+  by looking at the picture and split by how strongly each colour should
+  burn instead of by brightness: dark colours, greens, blues and pure strong
+  colours burn, and white, pale tints, greys and warm fills stay bare
+  material. With 2 greys that is one black layer; with more, lighter layers
+  hold the weaker colours. --logo says the picture is a logo, --photo says it
+  is not (so it is split by brightness); give at most one of them.
 * LEN values need a unit ("4in", "100mm", "10cm"); a bare number is an error
   whose message says to add a unit, because guessing inches versus millimetres
   ruins material.
@@ -168,7 +175,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="clean mode: keep lines that run side by side instead of merging them")
     e.add_argument("--no-straighten", action="store_true",
                    help="clean mode: keep nearly straight lines as they are instead of straightening them")
-    e.add_argument("--line-engine", choices=("auto", "classic", "neural"),
+    kind = e.add_mutually_exclusive_group()
+    kind.add_argument("--logo", action="store_true",
+                      help="tone mode: the picture is a logo (flat artwork); split it by how strongly each colour should burn")
+    kind.add_argument("--photo", action="store_true",
+                      help="tone mode: the picture is a photograph, not a logo; split it by brightness")
+    e.add_argument("--line-engine",choices=("auto", "classic", "neural"),
                    help="lines mode: what finds the lines")
     e.add_argument("--shadows", type=float, metavar="F",
                    help="lines mode: also fill areas darker than this grey, 0 (off) to below 1")
@@ -301,6 +313,10 @@ def _apply_engrave_flags(settings: EngraveSettings, args) -> None:
         settings.clean.merge_doubles_mm = 0.0
     if args.no_straighten:
         settings.clean.straighten_mm = 0.0
+    if args.logo:
+        settings.tone.picture = "logo"
+    if args.photo:
+        settings.tone.picture = "photo"
     if args.line_engine:
         settings.lines.engine = args.line_engine
     if args.shadows is not None:

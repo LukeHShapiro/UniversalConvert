@@ -280,7 +280,17 @@ progress::-moz-progress-bar { background: var(--accent); }
   background: var(--surface-2); border-radius: var(--radius);
   border: 1px solid var(--border); overflow: hidden; padding: 8px;
 }
-.eng-stage img { max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; image-rendering: auto; }
+.eng-stage img {
+  max-width: 100%; max-height: 100%; object-fit: contain; background: #fff; image-rendering: auto;
+  flex: none; transform-origin: center center; user-select: none; -webkit-user-drag: none;
+}
+.eng-stage { touch-action: none; }
+.eng-stage:focus-visible { outline-offset: -2px; }
+.eng-stage.zoomed { cursor: grab; }
+.eng-stage.zoomed.dragging { cursor: grabbing; }
+.zoom-group { display: inline-flex; gap: 2px; flex: none; white-space: nowrap; }
+.btn.zoom { padding: 0; min-width: 28px; font-size: 16px; line-height: 1; }
+.btn.zoom.pct { min-width: 52px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .eng-stage.busy img { opacity: 0.6; }
 .eng-foot {
   display: flex; align-items: center; gap: 8px;

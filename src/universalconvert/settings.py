@@ -148,11 +148,29 @@ class BandSettings:
 
 
 @dataclass
-class ToneSettings(BandSettings):
-    """Tone layers: each band becomes filled shapes."""
+class _FilledBandSettings(BandSettings):
+    """What Tone layers and Flat regions share: each band becomes filled shapes."""
 
     #: Fit smooth curves through traced edges (fewer nodes). Off = polylines.
     curves: bool = True
+
+
+@dataclass
+class ToneSettings(_FilledBandSettings):
+    """Tone layers: each band becomes filled shapes."""
+
+    #: What kind of picture this is. "photo": split it by brightness. "logo":
+    #: flat artwork (a logo, a sign, clip art), split by how strongly each
+    #: colour should burn instead: dark colours, greens, blues and pure strong
+    #: colours burn, while white, pale tints, greys and warm fills stay bare
+    #: material. 2 greys then give one black layer. "auto" decides by looking
+    #: at the picture.
+    picture: str = "auto"
+
+    def validate(self) -> None:
+        super().validate()
+        _check(self.picture in ("auto", "photo", "logo"),
+               f"picture must be 'auto', 'photo' or 'logo', got {self.picture!r}")
 
 
 @dataclass
@@ -198,7 +216,7 @@ class HatchSettings(BandSettings):
 
 
 @dataclass
-class RegionSettings(ToneSettings):
+class RegionSettings(_FilledBandSettings):
     """Flat regions ("paint by numbers"): the picture is first divided into
     patches that follow its real edges, each patch takes one flat tone, and
     the result is traced as tone layers."""

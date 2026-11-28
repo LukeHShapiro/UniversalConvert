@@ -24,6 +24,7 @@ from . import clean as _clean
 from . import filters
 from . import hatch as _hatch
 from . import linedraw as _linedraw
+from . import logo as _logo
 from .curves import fit_bezier
 from .fileio import atomic_write_text
 from .model import Color, Document, Layer, Subpath
@@ -316,7 +317,11 @@ def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> D
 
     "clean" (the default) draws the main subject only, as its outline, the
     outlines of its features and its main lines, with no shading (see
-    clean.py); its line layers have no darkness figure. "regions" flattens the
+    clean.py); its line layers have no darkness figure. "tone" splits the
+    picture by brightness, except a logo (flat artwork on a plain background;
+    ToneSettings.picture says, or "auto" looks), which is traced from its own
+    pixels and split by how strongly each colour should burn (see logo.py).
+    "regions" flattens the
     picture into patches first and traces those as tone
     layers (Document.meta["mode"] is "regions"); "lines" draws the picture's
     edges as strokes, and when the document has several layers each gets its
@@ -329,6 +334,12 @@ def engrave(image: Image.Image, settings: EngraveSettings, title: str = "") -> D
         raise SettingsError(
             "the sketch style makes a picture, not a layered drawing; it has no layers to trace"
         )
+    if settings.mode == "tone" and _logo.is_logo(image, settings.tone):
+        # flat artwork: traced from the picture's own pixels, before the picture is
+        # prepared at the page resolution
+        doc = _logo.trace_logo(image, settings.prep, settings.tone)
+        doc.title = title
+        return doc
     ppm = _mode_resolution(settings)
     from .prep import page_size_mm
 

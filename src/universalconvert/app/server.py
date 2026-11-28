@@ -574,27 +574,32 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
     image = cache.get(Path(path), frame)
 
     # Faster than the real thing: straight edges, and just enough pixels for
-    # the picture on screen.
-    for name in ("tone", "outline", "lines", "regions"):
-        setattr(getattr(settings, name), "curves", False)
+    # the picture on screen. A zoomed-in preview (anything over the usual 900)
+    # keeps the curves, so what is looked at closely is what the file holds.
+    if max_px <= 900:
+        for name in ("tone", "outline", "lines", "regions"):
+            setattr(getattr(settings, name), "curves", False)
     wmm, hmm = page_size_mm(image.width, image.height, settings.prep)
     wanted = max_px / max(wmm, hmm)
     ppm = max(1.0, min(getattr(settings, settings.mode).resolution, wanted))
     getattr(settings, settings.mode).resolution = ppm
+    # The drawing is traced at ppm (never finer than the style works at), but a
+    # drawing is shapes, so it can be shown at whatever size was asked for.
+    show_ppm = max(ppm, wanted)
     # A line drawing's strokes are 0.1 mm wide, under a pixel at preview size,
     # so draw them about two pixels wide to read as lines. Clean lines are
     # drawn the same way.
     # The lines around grey regions are drawn the same way, about 1.5 pixels wide.
-    stroke_mm = max(0.1, 2.0 / ppm) if settings.mode in ("lines", "clean") else 0.1
+    stroke_mm = max(0.1, 2.0 / show_ppm) if settings.mode in ("lines", "clean") else 0.1
     if settings.mode in ("tone", "hatch", "regions") and getattr(settings, settings.mode).outline:
-        stroke_mm = max(0.1, 1.5 / ppm)
+        stroke_mm = max(0.1, 1.5 / show_ppm)
 
     layers: list[dict] = []
     notes: list[str] = []
     engine = engine_note = device = None
     try:
         if view == "original":
-            prepared = prepare(image, settings.prep, ppm)
+            prepared = prepare(image, settings.prep, show_ppm)
             picture = to_image(prepared.grey, "L")
             width_mm, height_mm = prepared.width_mm, prepared.height_mm
         elif settings.mode == "sketch":
@@ -623,12 +628,12 @@ def make_preview(cache: PreviewCache, data: dict) -> dict:
                     "dark": _percent_dark(float(tone)) if tone is not None else None,
                     "nodes": int(layer.node_count),
                 })
-            pixels = max(1.0, width_mm * ppm) * max(1.0, height_mm * ppm)
+            pixels = max(1.0, width_mm * show_ppm) * max(1.0, height_mm * show_ppm)
             sample = 2 if pixels < 700_000 else 1
             if view == "colors":
-                picture = to_image(render_colors(doc, ppm, supersample=sample, stroke_mm=stroke_mm), "RGB")
+                picture = to_image(render_colors(doc, show_ppm, supersample=sample, stroke_mm=stroke_mm), "RGB")
             else:
-                picture = to_image(render_tone(doc, ppm, supersample=sample, stroke_mm=stroke_mm), "L")
+                picture = to_image(render_tone(doc, show_ppm, supersample=sample, stroke_mm=stroke_mm), "L")
     except SettingsError as exc:
         raise ApiError(str(exc)) from None
     except MemoryError:

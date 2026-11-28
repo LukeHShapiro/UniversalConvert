@@ -23,7 +23,8 @@ SKIP = {"pytest", "pyinstaller", "pyinstaller-hooks-contrib", "hatchling", "pip"
 MODELS = {
     "DexiNed": (
         "DexiNed (neural edge-finder model, bundled as data)",
-        "Xavier Soria Poma and others; the file is OpenCV's published copy",
+        "Xavier Soria Poma and others; the file (dexined_half.onnx) is OpenCV's published copy, "
+        "converted to accept any picture size and to half precision",
         "https://huggingface.co/opencv/edge_detection_dexined",
         "MIT License",
     ),

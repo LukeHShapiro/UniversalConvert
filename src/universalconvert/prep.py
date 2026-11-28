@@ -141,6 +141,26 @@ def _orient(image: Image.Image, settings: PrepSettings) -> Image.Image:
     return image
 
 
+#: A photo far larger than the picture being made is first shrunk by a whole
+#: factor (Pillow averages blocks of pixels, which is quick and does not
+#: alias), leaving at least this many times the size wanted for the careful
+#: resampling that follows. Without it a 20-megapixel photo is turned into
+#: floating-point numbers at full size just to make an 800-pixel picture.
+_PRESHRINK_KEEP = 2.0
+_PRESHRINK_MODES = ("L", "LA", "RGB", "RGBA")
+
+
+def _preshrink(image: Image.Image, pic_w: int, pic_h: int) -> Image.Image:
+    """``image`` reduced by a whole factor when it is at least twice
+    ``_PRESHRINK_KEEP`` times larger than ``pic_w`` x ``pic_h`` both ways;
+    otherwise unchanged. Used identically by prepare() and prepare_rgb(), so
+    the grey and the colour picture stay aligned."""
+    if image.mode not in _PRESHRINK_MODES:
+        return image
+    factor = int(min(image.width / (pic_w * _PRESHRINK_KEEP), image.height / (pic_h * _PRESHRINK_KEEP)))
+    return image.reduce(factor) if factor >= 2 else image
+
+
 def _layout(
     w0: int, h0: int, oriented: tuple[int, int], settings: PrepSettings, px_per_mm: float
 ) -> tuple[float, float, int, int, int, int]:
@@ -161,7 +181,8 @@ def _layout(
 
 def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Prepared:
     """Apply, in this order: crop, rotate, flips, greyscale conversion,
-    resampling to ``px_per_mm`` (antialiased when shrinking), auto levels,
+    resampling to ``px_per_mm`` (antialiased when shrinking; a photo far larger
+    than needed is first reduced by a whole factor, see _preshrink), auto levels,
     local contrast, brightness, contrast, gamma, sharpening, inversion.
 
     Definitions, with v in [0, 1]:
@@ -181,6 +202,7 @@ def prepare(image: Image.Image, settings: PrepSettings, px_per_mm: float) -> Pre
     w0, h0 = image.size
     image = _orient(image, settings)
     wmm, hmm, page_w, page_h, pic_w, pic_h = _layout(w0, h0, image.size, settings, px_per_mm)
+    image = _preshrink(image, pic_w, pic_h)
 
     grey = to_grey(image, settings.background)
     v = _resample(grey, pic_w, pic_h).astype(np.float64)
@@ -245,6 +267,7 @@ def prepare_rgb(image: Image.Image, settings: PrepSettings, px_per_mm: float) ->
     w0, h0 = image.size
     image = _orient(image, settings)
     _, _, page_w, page_h, pic_w, pic_h = _layout(w0, h0, image.size, settings, px_per_mm)
+    image = _preshrink(image, pic_w, pic_h)
 
     if image.mode in ("I;16", "I;16L", "I;16B", "I;16N", "I", "F"):
         g = to_grey(image, settings.background).astype(np.float64)

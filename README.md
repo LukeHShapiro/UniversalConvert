@@ -46,6 +46,23 @@ code-signed, so Windows shows an "unknown publisher" warning on other PCs.
 The app needs the Microsoft Edge WebView2 Runtime, which is part of Windows 11
 and most Windows 10 PCs; the installer says so if it is missing.
 
+## Updates
+
+The installed app keeps itself up to date from this repository's Releases on
+GitHub. Each time it starts, and then once an hour while it stays open, it asks
+GitHub for the latest release (never more than once in ten minutes). A newer
+installer is downloaded in the background and checked against the SHA-256
+published with the release. The next time the app is started the update is
+installed first: the installer shows its own window with a progress bar, then
+the app opens by itself. Nothing about the PC or the person is sent, only the
+request for the latest release. Setting the environment variable
+`UNIVERSALCONVERT_NO_UPDATE` to `1` switches this off.
+
+To publish a version: commit, run `packaginguild.ps1`, then
+`packagingelease.ps1`. That pushes the app folder to
+`LukeHShapiro/UniversalConvert` and creates the release `v<version>` with the
+installer and its `.sha256` file.
+
 ## Bundled models
 
 The app carries three neural networks, all run on your own PC. They are
@@ -54,7 +71,7 @@ copied into the installed app's `models` folder, and their licences are in
 
 | Model | What it does | Size | Licence |
 |---|---|---|---|
-| DexiNed (edge finder, OpenCV's published copy) | follows the outlines of objects | 140 MB | MIT |
+| DexiNed (edge finder, OpenCV's published copy, `dexined_half.onnx`) | follows the outlines of objects | about 70 MB | MIT |
 | U2-Net small, `u2netp` | finds the main subject (a small network) | 4.6 MB | Apache 2.0 |
 | IS-Net general use, `isnet-general-use` | finds the main subject (a larger network) | 179 MB | Apache 2.0 |
 
@@ -122,6 +139,14 @@ one file. `--save-preset FILE` and `--preset FILE` store and reuse settings.
 * **Tone layers**: the picture is split into a chosen number of greys. Each
   grey becomes filled shapes in its own colour, lightest first, with black as
   the darkest. The lightest grey is bare material and is not in the file.
+  A logo (flat artwork on a plain background) is recognised by looking at the
+  picture and is split by how strongly each colour should burn instead of by
+  brightness: dark colours, greens and blues and pure strong colours burn,
+  while white, pale tints, greys and warm fills are left as bare material.
+  With 2 greys that gives one black layer; with more greys, lighter layers
+  hold the weaker colours. Its outlines are smoothed into clean curves, with
+  real corners kept sharp. `--logo` and `--photo` on the command line override
+  the guess.
 * **Hatch layers**: each grey becomes parallel lines, closer together where
   the picture is darker.
 * **Outline**: edges of logos and line art as strokes, or the centre line of

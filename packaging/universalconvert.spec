@@ -21,7 +21,7 @@ datas += collect_data_files("universalconvert", includes=["app/static/*"])
 # IS-Net). Without the edge finder the app offers only the classic line
 # finder; without the subject finders it cannot pick out the main subject.
 for name in (
-    "dexined_float.onnx", "LICENSE-DexiNed.txt",
+    "dexined_half.onnx", "LICENSE-DexiNed.txt",
     "u2netp.onnx", "LICENSE-U2Net.txt",
     "isnet-general-use.onnx", "LICENSE-ISNet.txt",
 ):

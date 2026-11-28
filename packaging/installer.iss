@@ -3,7 +3,7 @@
 ; AppVersion with /D.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.3.1"
 #endif
 #ifndef SourceDir
   #error SourceDir must be passed with /DSourceDir=...
@@ -32,6 +32,8 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; Two installers (two copies of the app both handing over) never run at once.
+SetupMutex=UniversalConvertSetupMutex
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -48,10 +50,23 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\UniversalConvert.exe"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\UniversalConvert.exe"; Tasks: desktopicon
 
+[Messages]
+; Shown on the progress window while files are copied. During a silent update
+; (the app starts the installer with /SILENT) this is the line the person sees.
+StatusExtractFiles=Installing {#AppName}. This takes about a minute.
+
 [Run]
-Filename: "{app}\UniversalConvert.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\UniversalConvert.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent; Check: not RelaunchRequested
+; After a self-update the app started this installer with /RELAUNCH=1: open the app again.
+; The entry above is left out then, so the app is never started twice.
+Filename: "{app}\UniversalConvert.exe"; Flags: nowait; Check: RelaunchRequested
 
 [Code]
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 function WebView2Installed: Boolean;
 var
   Version: String;

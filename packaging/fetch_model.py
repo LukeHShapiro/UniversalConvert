@@ -13,6 +13,12 @@ Three models are prepared, and each is checked against a known SHA-256:
   DequantizeLinear, and stored as plain float32. The network's output is
   unchanged (checked: identical to the graphics-card back end running the
   original file).
+  Then the network is marked as taking a picture of any height and width
+  (the published file only takes 480 x 640) and converted to half precision
+  (float16 weights and maths, float32 in and out), which halves the file and
+  runs faster on a graphics chip. Before anything is written, the result is run
+  on a processor next to the float32 network on two made-up pictures
+  (480 x 640 and 608 x 800) and the script stops unless the two agree.
 * U2-Net small ("u2netp"), the subject finder, by Xuebin Qin and others
   (https://github.com/xuebinqin/U-2-Net), Apache License 2.0. Used as it is.
 * IS-Net general use, the second subject finder, from "Highly Accurate
@@ -28,7 +34,7 @@ its fixed https address. Certificates are always checked. A file whose
 SHA-256 is wrong stops the script. A model already in OUT_DIR with the right
 SHA-256 is not fetched again.
 
-Writes OUT_DIR/dexined_float.onnx, u2netp.onnx, isnet-general-use.onnx and
+Writes OUT_DIR/dexined_half.onnx, u2netp.onnx, isnet-general-use.onnx and
 LICENSE-DexiNed.txt, LICENSE-U2Net.txt, LICENSE-ISNet.txt.
 """
 
@@ -45,7 +51,12 @@ from pathlib import Path
 BASE_URL = "https://huggingface.co/opencv/edge_detection_dexined/resolve/main/"
 MODEL_NAME = "edge_detection_dexined_2024sep.onnx"
 MODEL_SHA256 = "a50d01dc8481549c7dedb9eb3e0123b810a016520df75e4669a504609982cdd0"
-OUT_NAME = "dexined_float.onnx"
+OUT_NAME = "dexined_half.onnx"
+#: The float32, fixed-size intermediate. Kept in OUT_DIR/_download, never bundled.
+FLOAT_NAME = "dexined_float32.onnx"
+#: The half-precision answer may differ from float32 by at most this (mean of the
+#: seven sigmoid maps, every pixel, both test pictures).
+HALF_TOLERANCE = 0.01
 LICENCE_NAME = "LICENSE-DexiNed.txt"
 
 APACHE_URL = "https://www.apache.org/licenses/LICENSE-2.0.txt"
@@ -186,6 +197,154 @@ def convert(src: Path, dst: Path) -> int:
     return len(nodes)
 
 
+def _any_size(model) -> None:
+    """Mark the picture input and every output as any height and width."""
+    g = model.graph
+    for vi in list(g.input) + list(g.output):
+        dims = vi.type.tensor_type.shape.dim
+        dims[2].ClearField("dim_value")
+        dims[2].dim_param = "height"
+        dims[3].ClearField("dim_value")
+        dims[3].dim_param = "width"
+    del g.value_info[:]
+
+
+def _to_half(model) -> int:
+    """Half precision in place: float16 weights and Constant tensors, a Cast to
+    half on the way in and Casts back to float32 on the way out. Returns the
+    number of tensors converted."""
+    import numpy as np
+    from onnx import TensorProto, helper, numpy_helper
+
+    g = model.graph
+    converted = 0
+    for init in g.initializer:
+        if init.data_type == TensorProto.FLOAT:
+            init.CopyFrom(numpy_helper.from_array(numpy_helper.to_array(init).astype(np.float16), init.name))
+            converted += 1
+    for node in g.node:
+        if node.op_type == "Constant":
+            for attr in node.attribute:
+                if attr.name == "value" and attr.t.data_type == TensorProto.FLOAT:
+                    arr = numpy_helper.to_array(attr.t).astype(np.float16)
+                    attr.t.CopyFrom(numpy_helper.from_array(arr))
+                    converted += 1
+                elif attr.name == "value_float":
+                    raise SystemExit("unexpected model: a Constant holds a plain float, which is not handled")
+    in_name = g.input[0].name
+    inner_in = in_name + "_half"
+    for node in g.node:
+        for i, name in enumerate(node.input):
+            if name == in_name:
+                node.input[i] = inner_in
+    casts_in = [helper.make_node("Cast", [in_name], [inner_in], to=TensorProto.FLOAT16, name="to_half")]
+    casts_out = []
+    for o in g.output:
+        inner = o.name + "_half"
+        for node in g.node:
+            for i, name in enumerate(node.output):
+                if name == o.name:
+                    node.output[i] = inner
+            for i, name in enumerate(node.input):  # an answer that also feeds a later step
+                if name == o.name:
+                    node.input[i] = inner
+        casts_out.append(
+            helper.make_node("Cast", [inner], [o.name], to=TensorProto.FLOAT, name="from_half_" + o.name)
+        )
+    nodes = casts_in + list(g.node) + casts_out
+    del g.node[:]
+    g.node.extend(nodes)
+    return converted
+
+
+def _made_up_picture(h: int, w: int, seed: int):
+    """A deterministic picture with outlines in it: smooth colour, rectangles,
+    a disc and a little noise. Returns the network's input, float32 (1, 3, h, w)
+    (BGR with the training channel means taken off)."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.stack(
+        [90 + 60 * np.sin(xx / 70.0), 120 + 50 * np.cos(yy / 55.0), 110 + 40 * np.sin((xx + yy) / 90.0)], axis=-1
+    )
+    img[h // 8 : h // 2, w // 10 : w // 3] = (235, 40, 30)
+    img[h // 2 : h - h // 8, w // 2 : w - w // 8] = (20, 200, 240)
+    img[(xx - 0.7 * w) ** 2 + (yy - 0.3 * h) ** 2 < (0.15 * min(h, w)) ** 2] = (250, 250, 250)
+    img += rng.normal(0, 4, img.shape).astype(np.float32)
+    rgb = np.clip(img, 0, 255).astype(np.uint8)
+    bgr = rgb[..., ::-1].astype(np.float32) - np.array([103.5, 116.2, 123.6], dtype=np.float32)
+    return np.ascontiguousarray(bgr.transpose(2, 0, 1)[None])
+
+
+def _mean_sigmoid(session, x):
+    import numpy as np
+
+    outs = session.run(None, {session.get_inputs()[0].name: x})
+    total = 0.0
+    for o in outs:
+        total = total + 1.0 / (1.0 + np.exp(-np.asarray(o, dtype=np.float32)[0, 0]))
+    return total / len(outs)
+
+
+def prove_half(float_fixed: Path, any_float, half_bytes: bytes) -> None:
+    """Run the half-precision network and the float32 one on a processor, on a
+    480 x 640 and a 608 x 800 made-up picture, and stop unless the mean of the
+    seven sigmoid maps agrees within HALF_TOLERANCE everywhere. The fixed-size
+    float32 file can only be read at 480 x 640, so the larger picture is compared
+    with the any-size float32 network held in memory."""
+    import numpy as np
+    import onnxruntime as ort
+
+    quiet = ort.SessionOptions()
+    quiet.log_severity_level = 3  # the loader warns about every unused shape constant
+    cpu = ["CPUExecutionProvider"]
+    half = ort.InferenceSession(half_bytes, quiet, providers=cpu)
+    fixed = ort.InferenceSession(str(float_fixed), quiet, providers=cpu)
+    anysize = ort.InferenceSession(any_float.SerializeToString(), quiet, providers=cpu)
+    for (h, w), reference, label in (
+        ((480, 640), fixed, "float32 fixed-size"),
+        ((608, 800), anysize, "float32 any-size"),
+    ):
+        x = _made_up_picture(h, w, seed=h)
+        a, b = _mean_sigmoid(half, x), _mean_sigmoid(reference, x)
+        if a.shape != (h, w) or b.shape != (h, w):
+            raise SystemExit(f"half-precision check failed: answers have shape {a.shape} and {b.shape}, expected {(h, w)}")
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            raise SystemExit(f"half-precision check failed at {w} x {h}: an answer is not a finite number")
+        worst = float(np.abs(a - b).max())
+        print(f"checked {w} x {h}: half precision vs {label}: worst difference {worst:.5f}, mean {float(np.abs(a - b).mean()):.6f}")
+        if worst > HALF_TOLERANCE:
+            raise SystemExit(
+                f"half-precision check failed at {w} x {h}: it differs from {label} by {worst:.4f}, "
+                f"more than {HALF_TOLERANCE}. {OUT_NAME} was not written."
+            )
+
+
+def make_half(float_fixed: Path, dst: Path) -> int:
+    """Turn the float32 fixed-size network into the bundled any-size half-precision
+    one, prove it, and write it to ``dst``. Returns the number of tensors converted."""
+    import copy
+
+    import onnx
+
+    any_float = onnx.load(str(float_fixed))
+    _any_size(any_float)
+    onnx.checker.check_model(any_float)
+    half = copy.deepcopy(any_float)
+    converted = _to_half(half)
+    onnx.checker.check_model(half)
+    half_bytes = half.SerializeToString()
+    try:
+        prove_half(float_fixed, any_float, half_bytes)
+    except ImportError:
+        raise SystemExit("onnxruntime is needed to check the half-precision model before it is written; install it") from None
+    partial = dst.with_name(dst.name + ".part")
+    partial.write_bytes(half_bytes)
+    os.replace(partial, dst)
+    return converted
+
+
 def prepare_dexined(args: argparse.Namespace, out_dir: Path) -> int:
     target = out_dir / OUT_NAME
     licence = out_dir / LICENCE_NAME
@@ -219,22 +378,12 @@ def prepare_dexined(args: argparse.Namespace, out_dir: Path) -> int:
     if "MIT License" not in licence.read_text(encoding="utf-8", errors="replace"):
         raise SystemExit("the model's licence file is not the MIT licence that was expected; stop and check")
 
-    count = convert(src, target)
+    float_fixed = work / FLOAT_NAME
+    count = convert(src, float_fixed)
+    print(f"converted {count} quantised tensors -> {float_fixed} ({float_fixed.stat().st_size / 1e6:.0f} MB, intermediate)")
+    tensors = make_half(float_fixed, target)
     stamp.write_text(MODEL_SHA256 + "\n")
-    print(f"converted {count} quantised tensors -> {target} ({target.stat().st_size / 1e6:.0f} MB)")
-
-    try:  # prove the result loads and runs on a processor
-        import numpy as np
-        import onnxruntime as ort
-
-        quiet = ort.SessionOptions()
-        quiet.log_severity_level = 3  # the loader warns about every unused shape constant
-        session = ort.InferenceSession(str(target), quiet, providers=["CPUExecutionProvider"])
-        inp = session.get_inputs()[0]
-        out = session.run(None, {inp.name: np.zeros(inp.shape, dtype=np.float32)})
-        print(f"checked: runs on a processor, {len(out)} outputs of shape {out[-1].shape}")
-    except ImportError:
-        print("onnxruntime not installed here; skipped the run check")
+    print(f"half precision: {tensors} tensors -> {target} ({target.stat().st_size / 1e6:.0f} MB)")
     return 0
 
 

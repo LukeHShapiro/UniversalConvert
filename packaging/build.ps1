@@ -75,4 +75,11 @@ if (-not $Iscc) { throw "Inno Setup (ISCC.exe) was not found; install it or pass
 $out = Join-Path $proj "dist"
 & $Iscc "/Q" "/DSourceDir=$frozen" "/DOutputDir=$out" "/DAppVersion=$version" (Join-Path $here "installer.iss")
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
-Write-Host "installer: $(Join-Path $out "UniversalConvert-Setup-$version.exe")"
+$setup = Join-Path $out "UniversalConvert-Setup-$version.exe"
+Write-Host "installer: $setup"
+
+# The checksum the installed app compares a downloaded update against.
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash.ToLower()
+$sumPath = "$setup.sha256"
+[System.IO.File]::WriteAllText($sumPath, "$hash  $(Split-Path -Leaf $setup)`n", [System.Text.Encoding]::ASCII)
+Write-Host "checksum: $sumPath"

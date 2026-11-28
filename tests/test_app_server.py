@@ -22,7 +22,7 @@ from universalconvert.settings import EngraveSettings
 
 STATIC = Path(srv.STATIC_DIR)
 LASER_TARGETS_IN_ORDER = ["laser:sketch", "laser:clean", "laser:tone", "laser:hatch", "laser:lines", "laser:regions", "laser:outline"]
-NEURAL_MODELS = Path(r"L:\_scratch\greylayers\models\dexined")
+NEURAL_MODELS = Path(r"L:\_scratch\greylayers\models\all")
 
 
 # --------------------------------------------------------------------------
@@ -558,15 +558,26 @@ def test_preview_layer_colours_match_the_layer_list(client, samples):
     assert {l["color"] for l in data["layers"]} <= colours | {"#000000"}
 
 
-def test_preview_never_exceeds_the_settings_own_resolution_and_sizes_follow_height(client, samples):
+def test_preview_is_drawn_at_the_size_asked_for_and_sizes_follow_height(client, samples):
     settings = tone_dict()
     settings["prep"]["height_mm"] = 20.0
     settings["tone"]["resolution"] = 2.0
-    data = client.ok("POST", "/api/engrave/preview", {
+    coarse = client.ok("POST", "/api/engrave/preview", {
         "path": str(samples / "photo.jpg"), "settings": settings, "view": "result", "max_px": 900})
-    assert abs(data["height_mm"] - 20.0) < 1e-6 and abs(data["width_mm"] - 30.0) < 1e-6
-    img = png_info(data["image"])
-    assert img.width <= 62 and img.height <= 42          # 30 mm x 2 px per mm
+    assert abs(coarse["height_mm"] - 20.0) < 1e-6 and abs(coarse["width_mm"] - 30.0) < 1e-6
+    img = png_info(coarse["image"])
+    # a drawing is shapes: it is traced at the style's 2 px per mm but drawn as large as asked
+    assert 890 <= img.width <= 900 and 590 <= img.height <= 600
+    settings["tone"]["resolution"] = 10.0
+    fine = client.ok("POST", "/api/engrave/preview", {
+        "path": str(samples / "photo.jpg"), "settings": settings, "view": "result", "max_px": 900})
+    # tracing at 2 px per mm really was coarser: far fewer points in the drawing
+    assert sum(l["nodes"] for l in coarse["layers"]) < 0.5 * sum(l["nodes"] for l in fine["layers"])
+    # zoomed in, the same drawing comes back larger, and so does the original
+    for view in ("result", "original"):
+        big = png_info(client.ok("POST", "/api/engrave/preview", {
+            "path": str(samples / "photo.jpg"), "settings": settings, "view": view, "max_px": 2000})["image"])
+        assert 1990 <= big.width <= 2000, view
 
 
 def test_preview_reports_bad_settings_in_plain_words(client, samples):
@@ -946,6 +957,43 @@ def test_page_offers_every_new_control_with_a_label():
         assert ref in ids, ref
     for m in ("tone", "hatch", "lines", "regions", "outline"):
         assert f'name="e-mode" value="{m}"' in html
+
+
+# --------------------------------------------------------------------------
+# zoom and pan of the preview
+# --------------------------------------------------------------------------
+def test_the_preview_has_zoom_buttons_and_a_focusable_stage():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for label in ("Zoom out", "Fit to window", "Zoom in"):
+        assert re.search(rf'<button[^>]*aria-label="{label}"', html), label
+    assert html.index('aria-label="Zoom out"') < html.index('aria-label="Fit to window"') < html.index('aria-label="Zoom in"')
+    assert html.index('id="e-toggle"') < html.index('aria-label="Zoom out"') < html.index('id="e-look"')
+    assert re.search(r'<div[^>]*id="e-stage"[^>]*tabindex="0"', html)
+
+
+def test_the_script_zooms_pans_and_asks_for_a_sharper_preview():
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    for event in ("'wheel'", "'pointerdown'", "'pointermove'", "'pointerup'", "'dblclick'", "'keydown'"):
+        assert event in js, event
+    for key in ("'+'", "'='", "'-'", "'0'", "'ArrowLeft'", "'ArrowRight'", "'ArrowUp'", "'ArrowDown'"):
+        assert key in js, key
+    assert "ZOOM_MIN = 1," in js and "ZOOM_MAX = 8," in js and "ZOOM_STEP = 1.25" in js
+    assert "MAX_PREVIEW_PX = 4000" in js
+    assert "Math.min(MAX_PREVIEW_PX," in js          # the larger-preview request is capped
+    assert "devicePixelRatio" in js and "setPointerCapture" in js
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert not re.search(r'title="[^"]*(zoom|pan)', html, re.I)   # no tooltips made of prose
+
+
+def test_a_larger_preview_can_be_asked_for(client, samples):
+    settings = tone_dict()
+    settings["prep"]["width_mm"] = 400.0
+    settings["tone"]["resolution"] = 20.0
+    path = str(samples / "photo.jpg")
+    small = client.ok("POST", "/api/engrave/preview", {"path": path, "settings": settings, "view": "original", "max_px": 900})
+    large = client.ok("POST", "/api/engrave/preview", {"path": path, "settings": settings, "view": "original", "max_px": 2000})
+    assert max(png_info(small["image"]).size) <= 905
+    assert 900 < max(png_info(large["image"]).size) <= 2005
 
 
 # --------------------------------------------------------------------------
